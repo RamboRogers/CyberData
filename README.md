@@ -6,7 +6,9 @@ Ask Hermes what you paid for a roof replacement. It can find the paid invoice, c
 
 CyberData builds one local index on macOS or Linux. Connect Hermes Agent, Codex, Claude Code or Claude Desktop and reuse the same index across conversations. You can run search, embeddings and summaries on your own machine.
 
-**macOS 13+ · Apple silicon** — The signed CyberData 0.1.0 DMG will appear on [GitHub Releases](https://github.com/RamboRogers/cyberdata/releases). You can also [build from source](#try-it-with-one-folder).
+**[Download CyberData 0.1.0 for Mac](https://github.com/RamboRogers/CyberData/releases/download/v0.1.0/CyberData-0.1.0-macOS-arm64.dmg)** · Apple silicon · macOS 13 or later
+
+[Release notes and installation](https://github.com/RamboRogers/CyberData/releases/tag/v0.1.0) · [SHA-256 checksum](https://github.com/RamboRogers/CyberData/releases/download/v0.1.0/CyberData-0.1.0-macOS-arm64.dmg.sha256) · [Build from source](#try-it-with-one-folder)
 
 Built by **Matthew Rogers** · [@matthewrogers on X](https://x.com/matthewrogers) · [RamboRogers on GitHub](https://github.com/RamboRogers)
 

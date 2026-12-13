@@ -4,7 +4,7 @@ CyberData 0.1.0 is licensed under the [Apache License, Version 2.0](../LICENSE).
 
 ## Install from a release
 
-Once the release is published, download `CyberData-0.1.0-macOS-arm64.dmg` and its `.sha256` file from [GitHub Releases](https://github.com/RamboRogers/cyberdata/releases). Run the following in the download directory.
+Download the [signed and notarized DMG](https://github.com/RamboRogers/CyberData/releases/download/v0.1.0/CyberData-0.1.0-macOS-arm64.dmg) and its [SHA-256 checksum](https://github.com/RamboRogers/CyberData/releases/download/v0.1.0/CyberData-0.1.0-macOS-arm64.dmg.sha256). Run the following in the download directory.
 
 ```sh
 shasum -a 256 -c CyberData-0.1.0-macOS-arm64.dmg.sha256
@@ -52,9 +52,9 @@ The next command sends that signed DMG to Apple. It checks the staged tree and i
 ./macos/release.sh notarize
 ```
 
-## Before publishing
+## Release checklist
 
 1. Check that the source archive and the app's `Contents/Resources/Legal` directory contain the same `LICENSE`, [NOTICE](../NOTICE), `THIRD_PARTY_NOTICES.md` and `licenses/`. Review the [PDFium and font notices](../THIRD_PARTY_NOTICES.md#release-verification) when dependencies change. Rebuild and sign again after changing any bundled file.
 2. Compare `git rev-parse 'v0.1.0^{tree}'` with `dist/CyberData-0.1.0-macOS-arm64.tree`. Create the source archive from that same tree. Test a clean installation, the sample PDF workflow and removal on a separate Mac or clean user account.
 3. Attach the final DMG, source archive and matching SHA-256 files to the GitHub release. Keep previews, intermediate files, signing material and Apple submission logs private.
-4. Download the published files, verify the checksum and Gatekeeper assessment, then activate the README download link at `https://github.com/RamboRogers/cyberdata/releases/download/v0.1.0/CyberData-0.1.0-macOS-arm64.dmg`.
+4. Download the published files without signing in. Verify the checksums and Gatekeeper assessment, then update the README and installation instructions with the verified download links.
