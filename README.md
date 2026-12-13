@@ -6,11 +6,11 @@ Ask Hermes what you paid for a roof replacement. It can find the paid invoice, c
 
 CyberData builds one local index on macOS, Linux or Windows. Connect Hermes Agent, Codex, Claude Code or Claude Desktop and reuse the same index across conversations. You can run search, embeddings and summaries on your own machine.
 
-**[Download CyberData 0.1.0 for Mac](https://github.com/RamboRogers/CyberData/releases/download/v0.1.0/CyberData-0.1.0-macOS-arm64.dmg)** · Apple silicon · macOS 13 or later · [DMG checksum](https://github.com/RamboRogers/CyberData/releases/download/v0.1.0/CyberData-0.1.0-macOS-arm64.dmg.sha256) · [Mac release notes](https://github.com/RamboRogers/CyberData/releases/tag/v0.1.0)
+**[Download CyberData 0.1.1 for Mac](https://github.com/RamboRogers/CyberData/releases/download/v0.1.1/CyberData-0.1.1-macOS-arm64.dmg)** · Apple silicon · macOS 13 or later · [DMG checksum](https://github.com/RamboRogers/CyberData/releases/download/v0.1.1/CyberData-0.1.1-macOS-arm64.dmg.sha256)
 
-**[CyberData 0.1.1 for Linux and Windows](https://github.com/RamboRogers/CyberData/releases/tag/v0.1.1)** · [Linux x64](https://github.com/RamboRogers/CyberData/releases/download/v0.1.1/CyberData-linux-amd64.tar.gz) · [Linux ARM64](https://github.com/RamboRogers/CyberData/releases/download/v0.1.1/CyberData-linux-arm64.tar.gz) · [Windows x64](https://github.com/RamboRogers/CyberData/releases/download/v0.1.1/CyberData-windows-amd64.zip) · [Windows ARM64](https://github.com/RamboRogers/CyberData/releases/download/v0.1.1/CyberData-windows-arm64.zip) · [SHA-256](https://github.com/RamboRogers/CyberData/releases/download/v0.1.1/SHA256SUMS)
+**CyberData 0.1.1 for Linux and Windows** · [Linux x64](https://github.com/RamboRogers/CyberData/releases/download/v0.1.1/CyberData-linux-amd64.tar.gz) · [Linux ARM64](https://github.com/RamboRogers/CyberData/releases/download/v0.1.1/CyberData-linux-arm64.tar.gz) · [Windows x64](https://github.com/RamboRogers/CyberData/releases/download/v0.1.1/CyberData-windows-amd64.zip) · [Windows ARM64](https://github.com/RamboRogers/CyberData/releases/download/v0.1.1/CyberData-windows-arm64.zip) · [Archive checksums](https://github.com/RamboRogers/CyberData/releases/download/v0.1.1/SHA256SUMS)
 
-[Omarchy one-liner](#omarchy) · [Linux](#linux) · [Windows](#windows) · [Build from source](#install)
+[Omarchy one-liner](#omarchy) · [Linux](#linux) · [Windows](#windows) · [macOS](#macos) · [Build from source](#install) · [Release notes](https://github.com/RamboRogers/CyberData/releases/tag/v0.1.1)
 
 Built by **Matthew Rogers** · [@matthewrogers on X](https://x.com/matthewrogers) · [RamboRogers on GitHub](https://github.com/RamboRogers)
 
@@ -40,7 +40,7 @@ The useful detail is on the **first page CyberData didn’t preview**. The index
 
 The Linux and Windows archives include the standalone service, browser dashboard, PDF reader, local MCP relay and sample invoice. They are unsigned. Verify your download against [SHA256SUMS](https://github.com/RamboRogers/CyberData/releases/download/v0.1.1/SHA256SUMS) before extracting it.
 
-Run the service as your regular user. Once it starts, open [CyberData](http://127.0.0.1:8766/#folders) and leave the terminal open. **Ctrl+C** stops the service and keeps your index.
+If you run the standalone service, start it as your regular user. Open [CyberData](http://127.0.0.1:8766/#folders) and leave the terminal open. **Ctrl+C** stops the service and keeps your index.
 
 ### Omarchy
 
@@ -81,14 +81,16 @@ To restart the source build, run `& "$env:LOCALAPPDATA\Programs\CyberData\cyberd
 
 ### macOS
 
-Install the [Mac app](docs/RELEASE.md#install-from-a-release) or run the standalone service with [Go 1.27.5 or newer](go.mod) from the repository root.
+On an Apple silicon Mac running macOS 13 or later, download the [signed and notarized DMG](https://github.com/RamboRogers/CyberData/releases/download/v0.1.1/CyberData-0.1.1-macOS-arm64.dmg) and [verify its separate checksum](docs/RELEASE.md#install-from-a-release). Open the DMG, drag CyberData into Applications and launch it. Choose **Start Local Service** from the menu bar if needed.
+
+To run the standalone service from source, use [Go 1.27.5 or newer](go.mod) from the repository root.
 
 ```sh
 CGO_ENABLED=0 go build -trimpath -o bin/cyberdata ./cmd/cyberdata
 ./bin/cyberdata serve
 ```
 
-Prefer a Mac menu bar app? With Xcode Command Line Tools installed, run `./macos/build.sh`, then `open bin/CyberData.app`. Choose **Start Local Service** if no service is running.
+To build the menu bar app from source, install Xcode Command Line Tools, run `./macos/build.sh`, then `open bin/CyberData.app`.
 
 ## Try it with one folder
 

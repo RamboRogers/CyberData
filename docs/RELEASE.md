@@ -17,16 +17,16 @@ The **Standalone service** workflow runs `scripts/build-standalone.py --test-nat
 
 Use a clean checkout of the intended revision for release builds. Before publishing, verify each checksum, extract the archive and run [the service test](GUIDE.md#verification) on the target OS using the extracted executable. From the extracted directory, start the dashboard with `./cyberdata serve` on Linux or `.\cyberdata.exe serve` in PowerShell. Keep the executable at a stable path for AI Connect.
 
-## CyberData 0.1.0 for macOS
+## CyberData 0.1.1 for macOS
 
-CyberData 0.1.0 is licensed under the [Apache License, Version 2.0](../LICENSE). The first release targets Apple silicon and macOS 13 or later. It includes the menu bar app, local service, dashboard and PDF reader. The optional CyberData Search skill has its own version, 1.0.0.
+The [CyberData 0.1.1 release](https://github.com/RamboRogers/CyberData/releases/tag/v0.1.1) includes a menu bar app, local service, dashboard and PDF reader for Apple silicon Macs running macOS 13 or later. CyberData is licensed under the [Apache License, Version 2.0](../LICENSE). The optional CyberData Search skill has its own version, 1.0.0.
 
 ### Install from a release
 
-Download the [signed and notarized DMG](https://github.com/RamboRogers/CyberData/releases/download/v0.1.0/CyberData-0.1.0-macOS-arm64.dmg) and its [SHA-256 checksum](https://github.com/RamboRogers/CyberData/releases/download/v0.1.0/CyberData-0.1.0-macOS-arm64.dmg.sha256). Run the following in the download directory.
+Download the [signed and notarized DMG](https://github.com/RamboRogers/CyberData/releases/download/v0.1.1/CyberData-0.1.1-macOS-arm64.dmg) and its [SHA-256 checksum](https://github.com/RamboRogers/CyberData/releases/download/v0.1.1/CyberData-0.1.1-macOS-arm64.dmg.sha256) into the same directory. The separate `SHA256SUMS` file covers the Linux, Windows and source archives. Run the following in the download directory and check for `OK` before opening the DMG.
 
 ```sh
-shasum -a 256 -c CyberData-0.1.0-macOS-arm64.dmg.sha256
+shasum -a 256 -c CyberData-0.1.1-macOS-arm64.dmg.sha256
 ```
 
 Open the disk image, drag CyberData into Applications, eject the image and open the installed app. Choose **Start Local Service** if needed. See the [operating guide](GUIDE.md#start-cyberdata) for setup and the [upgrade instructions](GUIDE.md#upgrading-an-existing-installation) for an existing index.
@@ -74,6 +74,6 @@ The next command sends that signed DMG to Apple. It checks the staged tree and i
 ### Release checklist
 
 1. Check that the source archive and the app's `Contents/Resources/Legal` directory contain the same `LICENSE`, [NOTICE](../NOTICE), `THIRD_PARTY_NOTICES.md` and `licenses/`. Review the [PDFium and font notices](../THIRD_PARTY_NOTICES.md#release-verification) when dependencies change. Rebuild and sign again after changing any bundled file.
-2. Compare `git rev-parse 'v0.1.0^{tree}'` with `dist/CyberData-0.1.0-macOS-arm64.tree`. Create the source archive from that same tree. Test a clean installation, the sample PDF workflow and removal on a separate Mac or clean user account.
-3. Attach the final DMG, source archive and matching SHA-256 files to the GitHub release. Keep previews, intermediate files, signing material and Apple submission logs private.
+2. Compare `git rev-parse 'v0.1.1^{tree}'` with `dist/CyberData-0.1.1-macOS-arm64.tree`. The source archive and DMG must come from the same tree. Test a clean installation, the sample PDF workflow and removal on a separate Mac or clean user account.
+3. Add the final DMG and its `.dmg.sha256` file to the existing release. Preserve the tag, source archive, Linux and Windows packages and their `SHA256SUMS` file. Keep previews, intermediate files, signing material and Apple submission logs private.
 4. Download the published files without signing in. Verify the checksums and Gatekeeper assessment, then update the README and installation instructions with the verified download links.
