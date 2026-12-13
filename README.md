@@ -1,0 +1,113 @@
+# CyberData
+
+**Give your AI agents read-only search over the private files you choose.**
+
+Ask Hermes what you paid for a roof replacement. It can find the paid invoice, check the warranty and tell you who to call. You get the number, the invoice reference and the pages to verify them.
+
+CyberData builds one local index on macOS or Linux. Connect Hermes Agent, Codex, Claude Code or Claude Desktop and reuse the same index across conversations. You can run search, embeddings and summaries on your own machine.
+
+**macOS 13+ · Apple silicon** — The signed CyberData 0.1.0 DMG will appear on [GitHub Releases](https://github.com/RamboRogers/cyberdata/releases). You can also [build from source](#try-it-with-one-folder).
+
+Built by **Matthew Rogers** · [@matthewrogers on X](https://x.com/matthewrogers) · [RamboRogers on GitHub](https://github.com/RamboRogers)
+
+[![Watch CyberData and Hermes find a homeowner’s roof warranty and the number to call. A 60-second demo by Matthew Rogers.](docs/media/overview.png)](docs/media/cyberdata-overview.mp4)
+
+[Watch the 60-second demo](docs/media/cyberdata-overview.mp4) · [Transcript](docs/overview.md) · [Try the sample PDF](#try-it-with-one-folder) · [Connect an agent](#built-in-agent-deployment) · [Run local models](#local-models-on-apple-silicon)
+
+## Ask Hermes a question you actually have
+
+> **You**
+>
+> What did I pay for my roof replacement, and who do I call for warranty service? Is it still covered?
+
+> **Hermes Agent**
+>
+> You paid **Cedar Row Roofing $18,750** on May 15, 2024. Your workmanship warranty is still in effect through **May 14, 2034**. Call **(813) 555-0142** and give them invoice **RR-2418**.
+>
+> [Paid invoice, page 1](docs/demo/Roof%20Replacement%202024.pdf#page=1) · [Workmanship warranty, page 4](docs/demo/Roof%20Replacement%202024.pdf#page=4)
+
+The useful detail is on the **first page CyberData didn’t preview**. The index covered pages 1–3. Hermes found the PDF, searched the original for “Warranty desk” and read pages 1 and 4. It could distinguish the paid amount from a quote and the warranty term from a promise to cover every repair.
+
+![CyberData returns Roof Replacement 2024.pdf as the first match for roof replacement. The result shows preview coverage of pages 1–3 of 4.](docs/media/search.png)
+
+*This December 2026 example uses fictional household records, a fictional contractor and a reserved example phone number. The installed Hermes Agent ran real CyberData MCP calls with scripted local model responses. The film restyles the exchange for readability. [See the retrieval steps](docs/overview.md#how-the-demo-was-verified).*
+
+## Try it with one folder
+
+With [Go 1.27.5 or newer](go.mod) installed, run these commands from the repository root on macOS or Linux.
+
+```sh
+CGO_ENABLED=0 go build -trimpath -o bin/cyberdata ./cmd/cyberdata
+./bin/cyberdata serve
+```
+
+Prefer a Mac menu bar app? With Xcode Command Line Tools installed, run `./macos/build.sh`, then `open bin/CyberData.app`. Choose **Start Local Service** if no service is running.
+
+1. Open the [local dashboard](http://127.0.0.1:8766/#folders). Add **only the `docs/demo` folder** from this checkout. It contains [Roof Replacement 2024.pdf](docs/demo/Roof%20Replacement%202024.pdf).
+2. In **Search**, choose **Keyword** and search for `roof replacement`. Open the PDF and check the payment on page 1.
+3. Choose **Find in File**, search for `Warranty desk` and open the hit on **page 4**. Select **View page** to compare the number and expiration date against the original.
+
+You can repeat this dashboard walkthrough without an API key, model download or separate database.
+
+## Built-in agent deployment
+
+Open [**AI Connect**](http://127.0.0.1:8766/#connect) on the machine running CyberData. Pick a client and review the files CyberData proposes to change. **Install** adds the local Model Context Protocol (MCP) connection. The bundled [search skill](internal/agentsetup/cyberdata-search/SKILL.md) teaches the agent to check what was indexed, read the relevant passage and cite its location.
+
+| Client | What AI Connect deploys |
+| --- | --- |
+| Codex | User search skill and local MCP entry |
+| Claude Code | User search skill and local MCP entry |
+| Hermes Agent | Search skill, MCP entry and a removable local-search rule for the selected profile |
+| Claude Desktop on macOS | Local MCP entry. Download the skill ZIP for separate upload in Claude. |
+
+![AI Connect shows the Hermes profile, search skill, MCP connection and local search rule before installation.](docs/media/ai-connect.png)
+
+Choose **Test connection** to verify that the local relay reaches the index. Start a fresh conversation or restart the client to load the configuration. In Hermes, ask the roof question above and request a page citation. Other agents can use the same CyberData tools.
+
+AI Connect preserves existing MCP entries. You can update the setup or uninstall the parts CyberData manages. [See exact paths, manual setup and the five search tools.](docs/GUIDE.md#search-with-an-agent)
+
+## Local models on Apple silicon
+
+Use [oMLX](https://github.com/jundot/omlx#api-compatibility) or [mlx-serve](https://mlxserve.com/api/) to run inference on your own Mac. Both publish OpenAI-compatible APIs. In [**Models & System**](http://127.0.0.1:8766/#system), add the roles you want using the **full endpoint URL** and an appropriate model ID from your server.
+
+| Role | oMLX example | mlx-serve example |
+| --- | --- | --- |
+| OpenAI embeddings | `http://127.0.0.1:8000/v1/embeddings` | `http://127.0.0.1:11234/v1/embeddings` |
+| OpenAI chat | `http://127.0.0.1:8000/v1/chat/completions` | `http://127.0.0.1:11234/v1/chat/completions` |
+
+- **Embeddings** let you search by meaning. CyberData embeds filenames and permitted summaries separately, so it can explain which one matched.
+- **Summarizer** helps identify files with unhelpful names. Enable image support only for a vision-capable model if you want help reading scans.
+
+You can also use the same adapters with other OpenAI-compatible servers. Use the port and model IDs your server actually exposes. If it requires a bearer token, set [`api_key_env` in the bootstrap configuration](docs/GUIDE.md#configuration-example). Use **Test** with synthetic input, then review what each folder can send to each model.
+
+## Security and privacy
+
+You decide which files can be found, which models can process them and which agents you trust with the results.
+
+| Boundary | What to know |
+| --- | --- |
+| Folders | Start with an empty index. Add only approved folders. Excluded subfolders are hidden from CyberData search and reads. Removing a folder leaves the originals on disk. |
+| Indexing models | Active profiles can receive names and metadata. Semantic searches send the query to the embedding server. Selected text or image previews and AI summaries require additional folder permissions. |
+| Agent | The standard MCP tools find and read documents. They cannot write source files or run shell commands. A cloud-backed agent can send results, paths and excerpts to its provider. |
+
+![Home documents with separate model permissions and exclusions for Personal and Taxes.](docs/media/folders.png)
+
+**For an entirely local workflow, use local indexing models and a local agent model.** Keep the dashboard on its default loopback address. The local relay uses an owner-only Unix socket. HTTP MCP is off by default. Treat the SQLite index and its backups as sensitive because they can contain text, paths and summaries.
+
+### Excluding subfolders
+
+Use **Excluded subfolders** to keep a directory out of search and source reads. **Filenames only** stops automatic content processing and model calls for that folder. It still permits explicit source reads and does not erase earlier previews. For sensitive material, [configure exclusions before the first scan](docs/GUIDE.md#excluding-subfolders) or add a narrower folder.
+
+## Under the hood
+
+One Go service watches the filesystem, serves the dashboard and owns a local SQLite index. A save normally triggers a check of just the affected paths after two quiet seconds. By default, a 15-minute metadata check catches missed events and a full scan runs at 3 AM local time. Each folder can use its own [check frequency](docs/GUIDE.md#choosing-a-check-frequency).
+
+Hybrid search combines SQLite FTS5 with exact cosine similarity. If the embedding server goes offline, hybrid search falls back to keywords. Agents can call `search_files`, `inspect_file`, `find_in_file`, `read_file` and `get_index_status`. Reads use a file ID and revision, so a changed file can be detected before the agent quotes it.
+
+[Operating guide](docs/GUIDE.md) · [Architecture](docs/TECH.md) · [Index schema](docs/DATADICTIONARY.md) · [Extraction design](docs/EXTRACTION.md) · [Release checks](docs/RELEASE.md)
+
+**What would you ask your files?** Tell [@matthewrogers on X](https://x.com/matthewrogers) or find [RamboRogers on GitHub](https://github.com/RamboRogers). A made-up example is enough. Keep your files private.
+
+## License
+
+Copyright © 2026 Matthew Rogers. CyberData is licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) for attribution and [third-party notices](THIRD_PARTY_NOTICES.md) for the licenses of bundled components.

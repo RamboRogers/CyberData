@@ -1,0 +1,668 @@
+<!DOCTYPE html>
+<!-- Copyright 2026 Matthew Rogers -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CyberData</title>
+  <meta name="theme-color" content="#090c0a">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/pdf.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="nav-rail" aria-label="Primary navigation">
+      <div class="brand">
+        <img src="/icon.svg" class="brand-mark" alt="" width="28" height="28">
+        <span class="brand-name">CyberData</span>
+      </div>
+
+      <nav class="nav-links" aria-label="Dashboard">
+        <button class="nav-item active" data-view="search" aria-current="page">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>
+          <span>Search</span>
+          <kbd class="nav-kbd">/</kbd>
+        </button>
+        <button class="nav-item" data-view="folders">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+          <span>Folders</span>
+          <span class="nav-count" id="nav-folder-count">0</span>
+        </button>
+        <button class="nav-item" data-view="activity">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>
+          <span>Activity</span><span class="nav-count hidden" id="nav-activity-count"></span>
+        </button>
+        <button class="nav-item" data-view="schedules">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4m8-4v4M8 15h3m2 0h3"/></svg>
+          <span>Schedules</span>
+        </button>
+        <button class="nav-item" data-view="connect">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 12h6"/><path d="M7 8a4 4 0 0 0 0 8h2"/><path d="M17 8a4 4 0 0 1 0 8h-2"/></svg>
+          <span>AI Connect</span>
+        </button>
+        <button class="nav-item" data-view="system">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="1.5"/><rect x="3" y="14" width="18" height="6" rx="1.5"/><circle cx="7" cy="7" r="1" fill="currentColor"/><circle cx="7" cy="17" r="1" fill="currentColor"/></svg>
+          <span>Models &amp; System</span>
+        </button>
+      </nav>
+
+      <div class="rail-footer">
+        <button class="status-pill" id="rail-status-pill" type="button" title="View live indexing and model status">
+          <span class="status-dot" id="rail-status-dot"></span>
+          <span class="status-pill-text">
+            <span class="status-pill-label" id="rail-status-label">Connecting…</span>
+            <span class="status-pill-meta mono" id="rail-status-meta">—</span>
+          </span>
+        </button>
+      </div>
+    </aside>
+
+    <main class="workspace">
+      <div id="offline-banner" class="banner banner-warn hidden" role="alert">Connection lost. Showing the last update. <button class="text-btn" id="btn-reconnect">Reconnect</button></div>
+      <div id="paused-banner" class="notice hidden" role="status">
+        <span id="paused-message"></span><button type="button" class="btn btn-secondary btn-sm" id="btn-resume">Resume indexing</button>
+      </div>
+      <!-- SEARCH VIEW -->
+      <section class="view active" id="view-search" aria-label="Vector search">
+        <header class="view-header search-header">
+          <div class="search-title-row">
+            <h1>Search</h1>
+            <div class="header-actions">
+              <button class="btn btn-secondary btn-sm" id="btn-quick-add-folder" type="button">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                <span>Add folder</span>
+              </button>
+            </div>
+          </div>
+
+          <form class="search-bar-form" id="search-form" autocomplete="off">
+            <div class="search-input-wrap">
+              <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>
+              <input
+                type="search"
+                id="search-input"
+                class="search-input"
+                placeholder="Search files or phrases"
+                aria-label="Search documents" aria-keyshortcuts="/"
+              >
+              <button type="submit" class="btn btn-primary search-submit">Search</button>
+            </div>
+
+            <div class="search-controls">
+              <div class="segmented" role="group" aria-label="Search mode" id="mode-segmented">
+                <button type="button" class="seg-btn active" data-mode="hybrid" aria-pressed="true" title="Combine exact matches with matches by meaning">Hybrid</button>
+                <button type="button" class="seg-btn" data-mode="semantic" aria-pressed="false" title="Search by meaning using your embedding model">Semantic</button>
+                <button type="button" class="seg-btn" data-mode="keyword" aria-pressed="false" title="Search names and indexed text without sending your query to a model">Keyword</button>
+              </div>
+
+              <div class="filter-group">
+                <select id="filter-root" class="select-input" aria-label="Filter by folder">
+                  <option value="">All folders</option>
+                </select>
+                <select id="filter-family" class="select-input" aria-label="Filter by file type">
+                  <option value="">All types</option>
+                  <option value="pdf">PDF</option>
+                  <option value="document">Documents</option>
+                  <option value="spreadsheet">Spreadsheets</option>
+                  <option value="presentation">Presentations</option>
+                  <option value="image">Images</option>
+                  <option value="text">Text &amp; Code</option>
+                  <option value="ebook">E-books</option>
+                  <option value="audio">Audio</option>
+                  <option value="video">Video</option>
+                  <option value="archive">Archives</option>
+                  <option value="other">Other</option>
+                </select>
+                <select id="filter-date" class="select-input" aria-label="Filter by modification date">
+                  <option value="">Any date</option><option value="1">Last 24 hours</option>
+                  <option value="7">Last 7 days</option><option value="30">Last 30 days</option>
+                  <option value="365">Last year</option>
+                </select>
+                <input type="text" id="filter-ext" class="ext-input mono" placeholder=".ext" aria-label="Filter by extension" maxlength="16">
+                <button type="button" class="text-btn hidden" id="filter-clear">Reset</button>
+              </div>
+            </div>
+          </form>
+
+          <div class="banner banner-warn hidden" id="search-degraded-banner" role="status"></div>
+        </header>
+
+        <div class="search-meta-bar" id="search-meta-bar">
+          <span aria-live="polite" id="search-meta-text" class="meta-text">Loading index…</span>
+          <span id="search-vector-coverage" class="meta-coverage"></span>
+        </div>
+
+        <div class="results-list" id="results-list" aria-label="Documents"></div>
+
+        <div class="load-more-wrap hidden" id="load-more-wrap">
+          <button type="button" class="btn btn-secondary" id="btn-load-more">Load more results</button>
+        </div>
+      </section>
+
+      <!-- FOLDERS VIEW -->
+      <section class="view" id="view-folders" aria-label="Watched folders">
+        <header class="view-header">
+          <div>
+            <h1>Folders</h1>
+            <p class="view-subtitle">Manage monitoring, periodic checks and model access for each folder.</p>
+          </div>
+          <button class="btn btn-primary" id="btn-add-folder" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            <span>Add folder</span>
+          </button>
+        </header>
+
+        <div class="banner banner-warn hidden" id="folders-model-banner" role="status"></div>
+
+        <div id="folders-container" class="folders-list"><p class="muted-text">Loading watched folders…</p></div>
+      </section>
+
+      <section class="view" id="view-activity" aria-label="Indexing activity">
+        <header class="view-header">
+          <div>
+            <h1>Activity</h1>
+            <p class="view-subtitle" id="activity-summary" aria-live="polite">Checking the index…</p>
+          </div>
+          <div class="header-actions">
+            <div id="pause-controls">
+              <button class="btn btn-secondary" id="btn-toggle-pause">Pause indexing</button>
+              <button class="btn btn-secondary" popovertarget="pause-menu" id="btn-pause-time" aria-label="Pause for a set time">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+              </button>
+              <div popover id="pause-menu">
+                <button data-minutes="15">Pause for 15 minutes</button>
+                <button data-minutes="60">Pause for 1 hour</button>
+                <button data-minutes="240">Pause for 4 hours</button>
+                <button data-minutes="1440">Pause for 24 hours</button>
+              </div>
+            </div>
+            <button class="btn btn-primary" id="btn-scan-all"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 4v6h-6M3 20v-6h6M20 10a8 8 0 0 0-14-3M4 14a8 8 0 0 0 14 3"/></svg>Scan all folders</button>
+          </div>
+        </header>
+        <div class="notice hidden" id="activity-alert"></div>
+        <section class="processing hidden" id="processing" aria-labelledby="processing-title">
+          <div class="processing-head">
+            <h2 id="processing-title">File coverage</h2>
+            <span id="processing-scope"></span>
+          </div>
+          <div id="processing-counts"></div>
+          <details id="processing-skips">
+            <summary id="skips-summary"></summary>
+            <div id="skips-list"></div>
+            <div id="skips-pager" class="pagination hidden">
+              <button type="button" class="btn btn-secondary btn-sm" id="skips-prev">Previous</button>
+              <span class="mono" id="skips-range" role="status"></span>
+              <button type="button" class="btn btn-secondary btn-sm" id="skips-next">Next</button>
+            </div>
+          </details>
+        </section>
+        <div id="running-scans"></div>
+        <div id="pdf-recovery"></div>
+        <div class="activity-toolbar">
+          <div id="activity-filters" role="group" aria-label="Show activity">
+            <button data-jobs="active">In progress <span></span></button>
+            <button data-jobs="dead">Failed <span></span></button>
+            <button data-jobs="done">Completed <span></span></button>
+            <button data-jobs="cancelled">Cancelled</button>
+            <button data-jobs="scans">Scan history</button>
+          </div>
+          <select class="select-input" id="activity-root" aria-label="Filter activity by folder"><option value="">All folders</option></select>
+        </div>
+        <div id="activity-error" class="banner banner-warn hidden" role="alert"></div>
+        <div class="list-heading">
+          <h2 id="activity-heading">Indexing jobs</h2>
+          <div class="row-actions">
+            <select class="select-input hidden" id="activity-error-filter" aria-label="Filter by failure reason"></select>
+            <button class="btn btn-secondary btn-sm hidden" id="btn-retry-dead">Retry all failed jobs</button>
+          </div>
+        </div>
+        <div id="activity-list"><p class="muted-text">Loading jobs…</p></div>
+        <div id="activity-pager" class="pagination hidden">
+          <button class="btn btn-secondary btn-sm" id="jobs-prev">Previous</button>
+          <span class="mono" id="jobs-range"></span>
+          <button class="btn btn-secondary btn-sm" id="jobs-next">Next</button>
+        </div>
+      </section>
+
+      <section class="view" id="view-schedules" aria-label="Scan schedules">
+        <header class="view-header">
+          <div>
+            <h1>Schedules</h1>
+            <p class="view-subtitle">Schedule full scans for one folder or across the index.</p>
+          </div>
+          <button class="btn btn-primary" id="btn-add-schedule">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>
+            New schedule
+          </button>
+        </header>
+        <div id="schedule-error" class="banner banner-warn hidden" role="alert"></div>
+        <div class="schedule-summary" id="schedule-summary"></div>
+        <div id="schedules-list"><p class="muted-text">Loading schedules…</p></div>
+        <p class="guidance">Missed scans run once after wake or resume. Live monitoring and periodic checks continue independently. <button type="button" class="text-btn" data-go="folders">Manage folder checks</button></p>
+      </section>
+
+      <!-- AI CONNECT (MCP) VIEW -->
+      <section class="view" id="view-connect" aria-label="Connect AI agents via MCP">
+        <header class="view-header">
+          <div>
+            <h1>Connect AI agents</h1>
+            <p class="view-subtitle">Connect an agent to search your indexed folders and cite the original files.</p>
+          </div>
+          <span class="badge badge-accent" id="mcp-socket-badge">Checking connection…</span>
+        </header>
+
+        <div class="agent-controls">
+          <div class="segmented" id="mcp-client-tabs" role="group" aria-label="Choose an MCP client">
+            <button type="button" class="seg-btn active" data-client="hermes" aria-pressed="true">Hermes Agent</button>
+            <button type="button" class="seg-btn" data-client="codex" aria-pressed="false">Codex</button>
+            <button type="button" class="seg-btn" data-client="claude-code" aria-pressed="false">Claude Code</button>
+            <button type="button" class="seg-btn" data-client="claude-desktop" aria-pressed="false">Claude Desktop</button>
+          </div>
+          <label id="agent-profile-field" class="hidden">Hermes profile
+            <select class="select-input" id="agent-profile"></select>
+          </label>
+        </div>
+
+        <div class="connect-grid">
+          <div>
+            <section class="panel" aria-labelledby="skill-heading">
+              <div class="panel-head">
+                <h2 id="skill-heading">CyberData Search</h2>
+                <span id="agent-version" class="badge"></span>
+              </div>
+              <p class="panel-note" id="agent-intro">Checking local setup…</p>
+              <div id="agent-files" class="hidden">
+                <div class="agent-file" id="agent-skill">
+                  <div>Search skill<code id="agent-skill-path"></code></div>
+                  <span id="agent-skill-state"></span>
+                </div>
+                <div class="agent-file">
+                  <div>MCP connection<code id="agent-config-path"></code></div>
+                  <span id="agent-mcp-state"></span>
+                </div>
+                <details id="agent-soul">
+                  <summary>Search local documents first <code id="agent-soul-path"></code></summary>
+                  <p class="panel-note" id="agent-rule"></p>
+                </details>
+              </div>
+              <p id="agent-message" class="agent-message" role="status"></p>
+              <div class="agent-actions">
+                <button type="button" class="btn btn-primary" id="agent-install" disabled>Install</button>
+                <a class="btn btn-secondary" href="/api/agents/cyberdata-search.zip" download>Download ZIP</a>
+                <a class="text-btn" href="/api/agents/SKILL.md" target="_blank" rel="noopener">View skill</a>
+                <button type="button" class="text-btn hidden" id="agent-remove">Uninstall</button>
+              </div>
+            </section>
+            <section class="panel" aria-label="Local MCP connection">
+              <div class="panel-head">
+                <h2>Local MCP</h2>
+                <button class="btn btn-secondary btn-sm" type="button" id="agent-test">Test connection</button>
+              </div>
+              <p class="panel-note" id="agent-test-result" role="status">Check that the local relay can reach the index.</p>
+              <details class="manual-setup">
+                <summary>Manual setup</summary>
+                <p class="panel-note" id="mcp-client-note">Waiting for the local service…</p>
+                <div class="code-box">
+                  <div class="code-head">
+                    <span class="mono" id="mcp-format">YAML</span>
+                    <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-mcp" disabled>
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2"/></svg>
+                      Copy
+                    </button>
+                  </div>
+                  <pre><code id="mcp-snippet-code"></code></pre>
+                </div>
+                <div class="connect-meta">
+                  <div><span class="meta-label">Executable</span><code class="mono" id="connect-binary-path">—</code></div>
+                  <div><span class="meta-label">Local socket</span><code class="mono" id="connect-socket-path">—</code></div>
+                  <div><span class="meta-label">HTTP /mcp</span><code class="mono" id="connect-http-status">—</code></div>
+                </div>
+              </details>
+            </section>
+          </div>
+          <div>
+            <section class="panel">
+              <div class="panel-head">
+                <h2>Try a search</h2>
+                <button class="btn btn-secondary btn-sm" type="button" id="copy-agent-example">Copy prompt</button>
+              </div>
+              <p class="panel-note" id="agent-example">Find my latest insurance policy and tell me when it expires. Cite the file and page.</p>
+            </section>
+            <section class="panel">
+              <div class="panel-head">
+                <h2>Available tools</h2>
+              </div>
+              <div class="tool-table">
+                <div class="tool-row">
+                  <code class="tool-name">search_files</code>
+                  <p>Returns ranked matches, the reason each file matched and the preview coverage.</p>
+                </div>
+                <div class="tool-row">
+                  <code class="tool-name">inspect_file</code>
+                  <p>Shows metadata, AI summary details and the source ranges available to read.</p>
+                </div>
+                <div class="tool-row">
+                  <code class="tool-name">find_in_file</code>
+                  <p>Finds text beyond the opening preview and identifies matching source ranges.</p>
+                </div>
+                <div class="tool-row">
+                  <code class="tool-name">read_file</code>
+                  <p>Reads selected pages, lines, rows, slides or blocks at a specific revision.</p>
+                </div>
+                <div class="tool-row">
+                  <code class="tool-name">get_index_status</code>
+                  <p>Checks folder coverage, indexing progress and service health.</p>
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>
+      </section>
+
+      <!-- MODELS & SYSTEM VIEW -->
+      <section class="view" id="view-system" aria-label="Models and system telemetry">
+        <header class="view-header">
+          <div>
+            <h1>Models &amp; System</h1>
+            <p class="view-subtitle">Manage model connections and review changes to your index.</p>
+          </div>
+          <div class="header-actions">
+            <button type="button" class="btn btn-primary" id="btn-add-model"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>Add model profile</button>
+          </div>
+        </header>
+
+        <div class="telemetry-strip" id="telemetry-strip">
+          <div class="tel-item">
+            <span class="tel-label">Indexed files</span>
+            <span class="tel-value mono" id="tel-files">0</span>
+          </div>
+          <div class="tel-item">
+            <span class="tel-label">Filename vectors</span>
+            <span class="tel-value mono accent-text" id="tel-fn-vecs">0</span>
+          </div>
+          <div class="tel-item">
+            <span class="tel-label">Summary vectors</span>
+            <span class="tel-value mono" id="tel-sum-vecs">0</span>
+          </div>
+          <div class="tel-item">
+            <span class="tel-label">Active queue</span>
+            <span class="tel-value mono" id="tel-queue">0</span>
+          </div>
+          <div class="tel-item">
+            <span class="tel-label">Database size</span>
+            <span class="tel-value mono" id="tel-dbsize">0 B</span>
+          </div>
+        </div>
+
+        <div class="system-grid">
+          <div class="panel">
+            <div class="panel-head">
+              <h2>Model profiles</h2>
+              <span class="mono muted-text" id="sys-config-rev">rev 1</span>
+            </div>
+            <div id="models-list" class="models-list"><p class="muted-text">Loading profiles…</p></div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head"><h2>Service status</h2><button class="text-btn" data-go="activity">View activity</button></div>
+            <div id="system-health"></div>
+            <div class="schedule-summary"><span id="system-next"></span><button class="text-btn" data-go="schedules">Schedules</button></div>
+          </div>
+        </div>
+
+        <div id="pdf-health"></div>
+        <div class="panel">
+          <div class="panel-head">
+            <h2>Configuration history</h2>
+            <span class="muted-text">No credentials, prompts, or file contents logged</span>
+          </div>
+          <div class="audit-table-wrap" role="region" tabindex="0" aria-label="Recent configuration changes">
+            <table class="audit-table">
+              <thead>
+                <tr>
+                  <th>Revision</th>
+                  <th>Local time</th>
+                  <th>Actor</th>
+                  <th>Action</th>
+                  <th>Target</th>
+                </tr>
+              </thead>
+              <tbody id="audit-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <dialog class="modal" id="modal-check" aria-labelledby="check-title">
+    <form id="check-form" class="modal-card">
+      <header class="modal-head">
+        <h2 id="check-title">Periodic checks</h2>
+        <button type="button" class="icon-btn" data-close-modal="modal-check" aria-label="Close">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+        </button>
+      </header>
+      <div class="modal-body">
+        <p>Check <strong id="check-folder"></strong> for changes that live monitoring may have missed. Only changed files need processing.</p>
+        <label class="field-block">Check frequency
+          <select id="check-profile" class="select-input" autofocus>
+            <option value="realtime">Real-time · 5 minutes</option>
+            <option value="balanced">Balanced · 15 minutes</option>
+            <option value="efficient">Efficient · 1 hour</option>
+            <option value="archive">Archive · 24 hours</option>
+            <option value="automatic">Automatic · 5 min to 4 hours</option>
+            <option value="custom">Custom interval</option>
+          </select>
+        </label>
+        <label id="check-custom" class="field-block hidden">Minutes between checks (1–1,440)
+          <input id="check-minutes" type="number" class="text-input" min="1" max="1440" step="1" required disabled>
+        </label>
+        <p id="check-balanced">Recommended for everyday documents.</p>
+        <p id="check-automatic" class="hidden">Checks run every 15 minutes, or every 5 minutes during frequent changes. After 4 quiet hours, checks slow to hourly. After 3 quiet days, they run every 4 hours.</p>
+        <p>Live monitoring and scheduled full scans keep their current settings.</p>
+      </div>
+      <footer class="modal-foot">
+        <button type="button" class="btn btn-secondary" data-close-modal="modal-check">Cancel</button>
+        <button type="submit" class="btn btn-primary">Save frequency</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog class="modal" id="modal-schedule" aria-labelledby="schedule-title">
+    <form id="schedule-form" class="modal-card">
+      <header class="modal-head">
+        <h2 id="schedule-title">New schedule</h2>
+        <button type="button" class="icon-btn" data-close-modal="modal-schedule" aria-label="Close">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+        </button>
+      </header>
+      <div class="modal-body">
+        <label class="field-block">Name
+          <input type="text" class="text-input" id="sched-name" placeholder="Weekday mornings" required autofocus maxlength="80">
+        </label>
+        <label class="field-block">Folders
+          <select class="select-input" id="sched-root"></select>
+        </label>
+        <fieldset class="day-picker">
+          <legend>Repeat on</legend>
+          <div class="day-presets">
+            <button type="button" class="text-btn" data-days="0123456">Every day</button>
+            <button type="button" class="text-btn" data-days="12345">Weekdays</button>
+            <button type="button" class="text-btn" data-days="06">Weekends</button>
+          </div>
+          <div id="sched-days"></div>
+        </fieldset>
+        <div class="form-row">
+          <label class="field-block">Start time
+            <input type="time" id="sched-time" class="text-input mono" required>
+          </label>
+          <label class="field-block">Time zone
+            <input type="text" id="sched-tz" class="text-input" list="time-zones" required autocomplete="off" placeholder="America/New_York">
+            <datalist id="time-zones"></datalist>
+          </label>
+        </div>
+        <label class="checkbox-row"><input type="checkbox" id="sched-enabled">Enable this schedule</label>
+        <div id="sched-validation" class="banner banner-warn hidden" role="alert"></div>
+      </div>
+      <footer class="modal-foot">
+        <button type="button" class="btn btn-secondary" data-close-modal="modal-schedule">Cancel</button>
+        <button type="submit" class="btn btn-primary">Save schedule</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <!-- FILE INSPECTOR & SOURCE READER DRAWER -->
+  <div class="drawer-backdrop hidden" id="drawer-backdrop"></div>
+  <aside class="inspector-drawer hidden" id="inspector-drawer" role="dialog" aria-modal="true" aria-label="File inspector">
+    <header class="drawer-head">
+      <div class="drawer-title-block">
+        <h2 id="insp-filename">—</h2>
+        <div class="drawer-path mono" id="insp-path">—</div>
+      </div>
+      <button type="button" class="icon-btn" id="btn-close-drawer" aria-label="Close inspector">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
+      </button>
+    </header>
+
+    <div class="drawer-actions">
+      <button type="button" class="btn btn-primary btn-sm" id="btn-insp-enrich">Summarize with AI</button>
+      <button type="button" class="btn btn-secondary btn-sm" id="btn-insp-copy-cite">Copy citation</button>
+      <button type="button" class="btn btn-secondary btn-sm" id="btn-insp-reveal">Reveal in Finder</button>
+    </div>
+
+    <div class="drawer-tabs" role="tablist" aria-label="File details">
+      <button type="button" class="tab-btn active" data-dtab="overview" role="tab" id="tab-overview" aria-controls="dtab-overview">Overview</button>
+      <button type="button" class="tab-btn" data-dtab="read" role="tab" id="tab-read" aria-controls="dtab-read">Read Source</button>
+      <button type="button" class="tab-btn" data-dtab="find" role="tab" id="tab-find" aria-controls="dtab-find">Find in File</button>
+    </div>
+
+    <div class="drawer-body">
+      <div class="dtab-panel active" id="dtab-overview" role="tabpanel" aria-labelledby="tab-overview"></div>
+      <div class="dtab-panel" id="dtab-read" role="tabpanel" aria-labelledby="tab-read">
+        <div class="reader-controls" id="reader-controls"></div>
+        <div id="pdf-reader-tools" class="hidden"></div>
+        <pre class="source-reader mono" id="source-reader" tabindex="0" aria-label="Source text">Select a range to read bounded source text.</pre>
+      </div>
+      <div class="dtab-panel" id="dtab-find" role="tabpanel" aria-labelledby="tab-find">
+        <form id="find-in-file-form" class="find-form">
+          <input type="search" aria-label="Find in file" id="find-in-file-input" class="text-input" placeholder="Find a word or phrase" required>
+          <button type="submit" class="btn btn-primary btn-sm">Find</button>
+        </form>
+        <div id="find-in-file-results" class="find-results" aria-live="polite"></div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- ADD FOLDER DIALOG -->
+  <dialog class="modal" id="modal-add-folder" aria-label="Add folder">
+    <form method="dialog" class="modal-card" id="add-folder-form">
+      <header class="modal-head">
+        <h2>Add folder</h2>
+        <button type="button" class="icon-btn" data-close-modal="modal-add-folder" aria-label="Close">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
+        </button>
+      </header>
+
+      <div class="modal-body">
+        <div class="host-label">
+          <label for="folder-path-input">Folder path</label><span class="mono" id="browser-host">localhost</span>
+        </div>
+        <div class="browser-bar">
+          <input type="text" aria-label="Folder path" id="folder-path-input" autocomplete="off" class="text-input mono" placeholder="/Users/you/Documents/Personal Documents" required>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-browse-go">Go</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-browse-up" title="Parent folder" aria-label="Parent folder">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>
+          </button>
+        </div>
+        <div class="browser-list" id="browser-list" aria-label="Subfolders" role="group"></div>
+
+        <label class="field-block">
+          <span>Folder name (optional)</span>
+          <input type="text" id="folder-label-input" class="text-input" placeholder="Defaults to the folder name">
+        </label>
+
+        <div class="disclosure-box">
+          <p><strong>Folder access</strong></p><p id="disclosure-models">Checking active models…</p>
+          <label class="checkbox-row">
+            <input type="checkbox" id="folder-allow-content">
+            <span>Allow approved models to analyze images and document previews, summarize text and index summaries by meaning.</span>
+          </label>
+          <label class="checkbox-row">
+            <input type="checkbox" id="folder-names-only">
+            <span>Filenames only. Skip automatic file reads and model requests.</span>
+          </label>
+        </div>
+      </div>
+
+      <footer class="modal-foot">
+        <button type="button" class="btn btn-secondary" data-close-modal="modal-add-folder">Cancel</button>
+        <button type="submit" class="btn btn-primary" id="btn-confirm-add-folder" disabled>Add folder</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <!-- ADD MODEL PROFILE DIALOG -->
+  <dialog class="modal" id="modal-add-model" aria-label="Add model profile">
+    <form method="dialog" class="modal-card" id="add-model-form">
+      <header class="modal-head">
+        <h2>Add model profile</h2>
+        <button type="button" class="icon-btn" data-close-modal="modal-add-model" aria-label="Close">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
+        </button>
+      </header>
+      <div class="modal-body">
+        <div class="form-row">
+          <label class="field-block">
+            <span>Role</span>
+            <select id="model-role" class="select-input">
+              <option value="summarizer">Summarizer</option>
+              <option value="embeddings">Embeddings</option>
+            </select>
+          </label>
+          <label class="field-block">
+            <span>Adapter</span>
+            <select id="model-adapter" class="select-input">
+              <option value="openai_chat">OpenAI chat</option>
+              <option value="nemotron_v2">Nemotron v2</option>
+              <option value="openai_embeddings">OpenAI embeddings</option>
+            </select>
+          </label>
+        </div>
+        <label class="field-block">
+          <span>Profile ID</span>
+          <input type="text" id="model-profile-id" autocomplete="off" class="text-input mono" placeholder="e.g. local-vision" required>
+        </label>
+        <label class="field-block">
+          <span>Endpoint URL</span>
+          <input type="url" id="model-endpoint" autocomplete="off" class="text-input mono" placeholder="http://localhost:8000/v1/chat/completions" required>
+        </label>
+        <label class="field-block">
+          <span>Model ID</span>
+          <input type="text" id="model-id" class="text-input mono" placeholder="model name on your server" required>
+        </label>
+        <label class="checkbox-row">
+          <input type="checkbox" id="model-vision" checked>
+          <span>This model can analyze images and document previews, including scanned PDF pages.</span>
+        </label>
+        <label class="checkbox-row">
+          <input type="checkbox" id="model-activate" checked>
+          <span>Activate this profile after saving.</span>
+        </label>
+        <p class="permission-hint">Active models may receive filenames and metadata unless a folder is set to filenames only. Allow previews separately in Folders.</p>
+      </div>
+      <footer class="modal-foot">
+        <button type="button" class="btn btn-secondary" data-close-modal="modal-add-model">Cancel</button>
+        <button type="submit" class="btn btn-primary">Save profile</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <div class="toast-region" id="toast-region" aria-live="polite"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,35 @@
+# Copyright 2026 Matthew Rogers
+# SPDX-License-Identifier: Apache-2.0
+
+listen: 127.0.0.1:8766
+scan:
+  daily_at: "03:00"
+  timezone: America/New_York
+sampling:
+  max_text_tokens: 2048
+  max_source_bytes: 8388608
+  max_pdf_pages: 3
+  retain_samples: true
+roots:
+  - id: documents
+    label: Documents
+    path: /absolute/path/to/Documents
+    allow_content: true
+    exclude_subfolders:
+      - ebooks
+models:
+  summarizer:
+    active_profile: local-vision
+    profiles:
+      local-vision:
+        adapter: openai_chat
+        endpoint: https://vision.example.invalid/v1/chat/completions
+        model: example-vision-model
+        modalities: [text, image]
+  embeddings:
+    active_profile: local-embeddings
+    profiles:
+      local-embeddings:
+        adapter: openai_embeddings
+        endpoint: https://embeddings.example.invalid/v1/embeddings
+        model: example-embedding-model

@@ -1,0 +1,224 @@
+/* Copyright 2026 Matthew Rogers */
+/* SPDX-License-Identifier: Apache-2.0 */
+
+#pdf-reader-tools,
+.pdf-recovery-line,
+.pdf-top,
+.pdf-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+#pdf-reader-tools {
+  margin: 12px 0;
+  color: var(--text-secondary);
+  font-size: 0.85rem;
+}
+.pdf-recovery-line {
+  padding: 12px 0 16px;
+  border-bottom: 1px solid var(--border-subtle);
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+.pdf-recovery-line > div {
+  flex: 1 1 28rem;
+  min-width: 0;
+}
+.pdf-recovery-line,
+.pdf-health-panel {
+  overflow-wrap: anywhere;
+}
+.pdf-recovery-line small {
+  display: block;
+  color: var(--text-secondary);
+  margin-top: 4px;
+}
+.pdf-health-panel p {
+  margin: 6px 0;
+}
+.pdf-health-panel .text-btn {
+  margin-top: 6px;
+}
+#pdf-review {
+  width: min(1120px, 96vw);
+  max-width: 96vw;
+  max-height: 94dvh;
+  padding: 0;
+  color: var(--text-primary);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-modal);
+}
+#pdf-review::backdrop {
+  background: oklch(0% 0 0 / 0.72);
+}
+.pdf-top {
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--border-strong);
+}
+.pdf-top h2 {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.pdf-top .icon-btn {
+  flex: none;
+}
+.pdf-comparison {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+}
+.pdf-comparison section {
+  min-width: 0;
+}
+.pdf-comparison section:first-child {
+  background: var(--bg-canvas);
+}
+.pdf-nav {
+  padding: 12px 16px;
+  font-size: 0.89rem;
+  font-variant-numeric: tabular-nums;
+}
+.pdf-image-area {
+  height: min(64dvh, 740px);
+  overflow: auto;
+  margin: 0 16px 8px;
+  text-align: center;
+  color: var(--text-secondary);
+}
+#pdf-scale {
+  display: block;
+  margin: 0 auto 10px;
+}
+#pdf-zoom {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: none;
+  padding: 0;
+  border: none;
+  cursor: zoom-in;
+}
+#pdf-zoom:focus-visible {
+  outline-offset: -2px;
+}
+#pdf-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+#pdf-zoom.enlarged {
+  width: max-content;
+  height: auto;
+  cursor: zoom-out;
+}
+#pdf-zoom.enlarged img {
+  height: auto;
+  width: auto;
+  max-width: none;
+}
+.pdf-transcription {
+  padding: 20px;
+  overflow-wrap: anywhere;
+  max-height: min(calc(64dvh + 94px), 834px);
+  overflow-y: auto;
+}
+.pdf-transcription .row-actions {
+  justify-content: start;
+}
+#pdf-disclosure,
+#pdf-message {
+  color: var(--text-secondary);
+  margin: 10px 0 16px;
+  line-height: 1.5;
+  font-size: 0.9rem;
+}
+#pdf-message {
+  color: var(--warn);
+  font-size: 0.84rem;
+}
+.pdf-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 10px;
+  margin: 16px 0 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+.pdf-heading h3,
+.pdf-findings h4 {
+  margin: 0;
+  font-weight: 600;
+  font-size: 1rem;
+}
+.pdf-insights {
+  margin: 12px 0;
+  overflow-wrap: anywhere;
+}
+.pdf-insights summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-weight: 500;
+}
+.pdf-insights[open] summary {
+  margin-bottom: 8px;
+}
+.pdf-findings {
+  font-size: 0.92rem;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+.pdf-findings strong,
+.pdf-findings h4 {
+  color: var(--text-primary);
+  font-size: 0.92rem;
+}
+.pdf-findings h4 {
+  margin-top: 12px;
+}
+.pdf-findings p,
+.pdf-findings ul {
+  margin: 4px 0;
+}
+.pdf-findings ul {
+  padding-left: 18px;
+}
+.pdf-findings li + li {
+  margin-top: 4px;
+}
+#pdf-text {
+  font: 0.9rem/1.65 var(--font-mono);
+  margin: 0;
+  white-space: pre-wrap;
+}
+@media (max-width: 740px) {
+  .pdf-comparison {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .pdf-top {
+    position: sticky;
+    top: 0;
+    background: var(--bg-surface);
+    z-index: 1;
+  }
+  .pdf-image-area {
+    height: 36dvh;
+  }
+  .pdf-transcription {
+    padding: 16px;
+    max-height: none;
+    overflow: visible;
+  }
+  .pdf-nav {
+    gap: 6px;
+  }
+  #pdf-reader-tools {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+}

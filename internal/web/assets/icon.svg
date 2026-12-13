@@ -1,0 +1,13 @@
+<!-- Copyright 2026 Matthew Rogers -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke-linecap="round">
+  <defs>
+    <linearGradient id="rim" x1="0" y1="0" x2=".5" y2="1">
+      <stop stop-color="#bbff94"/><stop offset="1" stop-color="#36eb82"/>
+    </linearGradient>
+  </defs>
+  <path d="M17.07 5.27a8.25 8.25 0 1 0 0 9.7M16.25 16.25 22 22" stroke="url(#rim)" stroke-width="3.2"/>
+  <path d="M8 6.6h4.4M8 13.6h4.4" stroke="#b3ffca" stroke-width="2"/>
+  <path d="M8 10.1h13.6" stroke="#62fb85" stroke-width="2.3"/>
+</svg>
