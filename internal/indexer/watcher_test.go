@@ -7,12 +7,55 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
 )
+
+func addWatchTestLink(t *testing.T, target, link string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		// Directory junctions do not require Developer Mode or symlink privileges.
+		if out, err := exec.Command("cmd.exe", "/d", "/c", "mklink", "/j", link, target).CombinedOutput(); err != nil {
+			t.Fatalf("create junction: %v (%s)", err, out)
+		}
+		return
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWatchReloadDrainsEventsAndErrors(t *testing.T) {
+	for _, tc := range []struct {
+		count int
+		err   bool
+	}{
+		{1, false}, {1, true}, {maxWatchPaths + 1, false},
+	} {
+		w := &fsnotify.Watcher{Events: make(chan fsnotify.Event), Errors: make(chan error)}
+		ready := make(chan map[string]string)
+		// The backend must deliver pending notifications before Add can finish.
+		go func() {
+			for i := range tc.count {
+				w.Events <- fsnotify.Event{Name: fmt.Sprint(i), Op: fsnotify.Write}
+			}
+			if tc.err {
+				w.Errors <- fsnotify.ErrEventOverflow
+			}
+			ready <- map[string]string{"dir": "root"}
+		}()
+		dirs, events, lost := waitForWatches(w, ready)
+		if dirs["dir"] != "root" || len(events) != min(tc.count, maxWatchPaths) ||
+			events[0].Name != "0" || lost != (tc.err || tc.count > maxWatchPaths) {
+			t.Fatalf("reload %+v: dirs %v events %d lost %v", tc, dirs, len(events), lost)
+		}
+	}
+}
 
 func TestWatchBatchDebouncesPathsIndependently(t *testing.T) {
 	start := time.Unix(100, 0)
@@ -69,9 +112,7 @@ func TestWatchCoverageAndReload(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.Symlink(t.TempDir(), filepath.Join(root, "outside")); err != nil {
-		t.Fatal(err)
-	}
+	addWatchTestLink(t, t.TempDir(), filepath.Join(root, "outside"))
 	if _, err := e.Store.AddExclusion(ctx, "r", "private", "test"); err != nil {
 		t.Fatal(err)
 	}

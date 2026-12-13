@@ -31,6 +31,8 @@ ASSETS = {
 
 def approved(name):
     path = PurePosixPath(name)
+    if name == ".github/workflows/platforms.yml":
+        return True
     if any(part.startswith(".") for part in path.parts):
         return False
     if name in ROOT_FILES or name in ASSETS:

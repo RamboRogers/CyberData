@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/RamboRogers/cyberdata/internal/config"
@@ -242,10 +241,10 @@ func (e *Engine) scanRoot(owner context.Context, rootID, trigger string, async b
 		return nil
 	}
 
-	rootStat, statErr := os.Lstat(root.AbsolutePath)
+	rootStat, statErr := policy.StatRoot(root.AbsolutePath)
 	mountID := ""
-	if statErr == nil && rootStat.IsDir() {
-		mountID = policy.MountIdentity(rootStat)
+	if statErr == nil {
+		mountID, statErr = policy.MountIdentity(root.AbsolutePath, rootStat)
 	}
 	scanStart := store.NowMs()
 	var scanID *int64
@@ -296,9 +295,9 @@ func (e *Engine) scanRoot(owner context.Context, rootID, trigger string, async b
 			e.Logger.Warn("could not finish scan", "scan_id", *scanID, "err", err)
 		}
 	}()
-	if statErr != nil || !rootStat.IsDir() || (root.MountIdentity != "" && root.MountIdentity != mountID) {
+	if statErr != nil || (root.MountIdentity != "" && root.MountIdentity != mountID) {
 		status, errCode = "failed", "root_unreadable"
-		if statErr == nil && rootStat.IsDir() {
+		if statErr == nil {
 			errCode = "mount_changed"
 		}
 		_ = e.Store.UpdateRootHealth(ctx, rootID, "offline", nil, nil)
@@ -363,14 +362,6 @@ func (e *Engine) scanRoot(owner context.Context, rootID, trigger string, async b
 			}
 			e.WakeWorkers()
 		}
-		// Never follow symlinks
-		if d.Type()&os.ModeSymlink != 0 {
-			if d.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-
 		relOS, err := filepath.Rel(root.AbsolutePath, p)
 		if err != nil {
 			return nil
@@ -379,6 +370,9 @@ func (e *Engine) scanRoot(owner context.Context, rootID, trigger string, async b
 
 		if d.IsDir() {
 			if policy.SkipDirName(d.Name()) || policy.IsExcluded(rel, exclusions) {
+				return filepath.SkipDir
+			}
+			if policy.SkipDirectory(d) {
 				return filepath.SkipDir
 			}
 			dirCount++
@@ -403,11 +397,16 @@ func (e *Engine) scanRoot(owner context.Context, rootID, trigger string, async b
 			walkErrors++
 			return nil
 		}
-		if !info.Mode().IsRegular() {
+		if !info.Mode().IsRegular() || policy.IsLinkOrPlaceholder(info) {
 			return nil
 		}
 
-		fsID, birthMs, statSig := fileStatMeta(info)
+		fsID, err := policy.FileIdentity(p, info)
+		if err != nil {
+			walkErrors++
+			return nil
+		}
+		statSig := fileSignature(fsID, info)
 		if incremental {
 			previous, known := remaining[rel]
 			delete(remaining, rel)
@@ -446,7 +445,6 @@ func (e *Engine) scanRoot(owner context.Context, rootID, trigger string, async b
 			SizeBytes:     info.Size(),
 			FSIdentity:    fsID,
 			StatSignature: statSig,
-			CreatedAt:     birthMs,
 			ModifiedAt:    info.ModTime().UTC().UnixMilli(),
 		}
 
@@ -503,7 +501,7 @@ func (e *Engine) scanRoot(owner context.Context, rootID, trigger string, async b
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	final, finalErr := os.Lstat(root.AbsolutePath)
+	final, finalErr := policy.StatRoot(root.AbsolutePath)
 	if rootUnreadable || finalErr != nil || !os.SameFile(rootStat, final) {
 		status, errCode = "failed", "root_unreadable"
 		_ = e.Store.UpdateRootHealth(ctx, rootID, "offline", nil, nil)
@@ -552,13 +550,11 @@ func (e *Engine) scanRoot(owner context.Context, rootID, trigger string, async b
 	return ctx.Err()
 }
 
-func fileStatMeta(info os.FileInfo) (fsIdentity string, createdAt *int64, statSig string) {
-	mtime := info.ModTime().UTC().UnixNano()
-	if st, ok := info.Sys().(*syscall.Stat_t); ok {
-		fsIdentity = fmt.Sprintf("%d:%d", st.Dev, st.Ino)
-		statSig = fmt.Sprintf("%d:%d:%d:%d", st.Dev, st.Ino, info.Size(), mtime)
-		return fsIdentity, nil, statSig
-	}
-	statSig = fmt.Sprintf("%d:%d", info.Size(), mtime)
-	return "", nil, statSig
+func fileSignature(identity string, info os.FileInfo) string {
+	return fmt.Sprintf("%s:%d:%d", identity, info.Size(), info.ModTime().UTC().UnixNano())
+}
+
+func matchesSignature(file *os.File, info os.FileInfo, expected string) bool {
+	id, err := policy.OpenFileIdentity(file, info)
+	return err == nil && fileSignature(id, info) == expected
 }

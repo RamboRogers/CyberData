@@ -59,6 +59,16 @@ func resolve(client, profile string, status *Status) (target, error) {
 	// a client identifier and (for Hermes) an existing profile name, never a path.
 	env := map[string]string{"hermes": "HERMES_HOME", "codex": "CODEX_HOME", "claude-code": "CLAUDE_CONFIG_DIR"}[client]
 	override := os.Getenv(env)
+	if client == "claude-desktop" {
+		if runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
+			return t, errors.New("use the skill ZIP and manual MCP setup for Claude Desktop on this platform")
+		}
+		// Library/Application Support on macOS and %APPDATA% on Windows.
+		override, err = os.UserConfigDir()
+		if err != nil || override == "" {
+			return t, errors.New("cannot determine the Claude Desktop configuration directory")
+		}
+	}
 	if override != "" && !filepath.IsAbs(override) {
 		return t, errors.New("use an absolute client home")
 	}
@@ -109,11 +119,7 @@ func resolve(client, profile string, status *Status) (target, error) {
 			t.config = filepath.Join(dir, ".claude.json")
 		}
 	case "claude-desktop":
-		if runtime.GOOS != "darwin" {
-			t.Close()
-			return t, errors.New("use the skill ZIP and manual MCP setup for Claude Desktop on this platform")
-		}
-		t.config = "Library/Application Support/Claude/claude_desktop_config.json"
+		t.config = filepath.Join(dir, "Claude", "claude_desktop_config.json")
 	default:
 		t.Close()
 		return t, errors.New("unknown client")
@@ -125,7 +131,7 @@ func resolve(client, profile string, status *Status) (target, error) {
 		if path == "" {
 			return ""
 		}
-		if base == home {
+		if base == home && runtime.GOOS != "windows" {
 			return filepath.Join("~", path)
 		}
 		return filepath.Join(base, path)

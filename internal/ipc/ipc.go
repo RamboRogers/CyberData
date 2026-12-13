@@ -11,15 +11,12 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"os"
-	"path/filepath"
-	"syscall"
 	"time"
 
 	"github.com/RamboRogers/cyberdata/internal/service"
 )
 
-// Server exposes the running daemon's shared service over an owner-only Unix domain socket
+// Server exposes the running daemon's shared service over an owner-only local endpoint
 // so `cyberdata mcp stdio` relays cleanly without ever opening SQLite directly.
 type Server struct {
 	svc        *service.Service
@@ -33,35 +30,8 @@ func NewServer(svc *service.Service, socketPath string) *Server {
 }
 
 func (s *Server) Start(ctx context.Context) error {
-	if err := os.MkdirAll(filepath.Dir(s.socketPath), 0o700); err != nil {
-		return err
-	}
-	if info, err := os.Lstat(s.socketPath); err == nil {
-		if info.Mode()&os.ModeSocket == 0 {
-			return fmt.Errorf("refusing to replace a non-socket at %s", s.socketPath)
-		}
-		conn, dialErr := net.DialTimeout("unix", s.socketPath, time.Second)
-		if dialErr == nil {
-			conn.Close()
-			return fmt.Errorf("a daemon already owns %s", s.socketPath)
-		}
-		if !errors.Is(dialErr, syscall.ECONNREFUSED) {
-			return dialErr
-		}
-		// Only a stale, unchanged socket is eligible for recovery.
-		if current, err := os.Lstat(s.socketPath); err != nil || !os.SameFile(info, current) {
-			return errors.New("socket changed during startup")
-		}
-		if err := os.Remove(s.socketPath); err != nil {
-			return err
-		}
-	}
-	ln, err := net.Listen("unix", s.socketPath)
+	ln, err := listenLocal(s.socketPath)
 	if err != nil {
-		return fmt.Errorf("listen unix %s: %w", s.socketPath, err)
-	}
-	if err := os.Chmod(s.socketPath, 0o600); err != nil {
-		ln.Close()
 		return err
 	}
 	s.ln = ln
@@ -153,7 +123,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, res)
 }
 
-// Client relays MCP tool invocations from `cyberdata mcp stdio` to the running daemon over Unix socket.
+// Client relays MCP tool invocations from `cyberdata mcp stdio` to the running daemon.
 type Client struct {
 	socketPath string
 	hc         *http.Client
@@ -166,8 +136,7 @@ func NewClient(socketPath string) *Client {
 			Timeout: 60 * time.Second,
 			Transport: &http.Transport{
 				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-					var d net.Dialer
-					return d.DialContext(ctx, "unix", socketPath)
+					return dialLocal(ctx, socketPath)
 				},
 			},
 		},

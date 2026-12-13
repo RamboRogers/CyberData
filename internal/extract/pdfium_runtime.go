@@ -1,7 +1,7 @@
 // Copyright 2026 Matthew Rogers
 // SPDX-License-Identifier: Apache-2.0
 
-//go:build !cyberdata_nojit
+//go:build !cyberdata_nojit && !windows
 
 package extract
 

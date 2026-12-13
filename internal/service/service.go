@@ -1139,6 +1139,9 @@ func (s *Service) BrowseDirectory(ctx context.Context, dirPath string) (*BrowseR
 		}
 	}
 	dirPath = config.ExpandHome(dirPath)
+	if err := policy.ValidateRootPath(dirPath); err != nil {
+		return nil, err
+	}
 	abs, err := filepath.Abs(dirPath)
 	if err != nil {
 		return nil, err
@@ -1162,10 +1165,7 @@ func (s *Service) BrowseDirectory(ctx context.Context, dirPath string) (*BrowseR
 		if strings.HasPrefix(name, ".") {
 			continue
 		}
-		if de.Type()&os.ModeSymlink != 0 {
-			continue
-		}
-		if !de.IsDir() {
+		if !de.IsDir() || policy.SkipDirectory(de) {
 			continue
 		}
 		child := filepath.Join(abs, name)

@@ -18,6 +18,7 @@ import (
 
 	"github.com/RamboRogers/cyberdata/internal/config"
 	"github.com/RamboRogers/cyberdata/internal/models"
+	"github.com/RamboRogers/cyberdata/internal/policy"
 	"github.com/RamboRogers/cyberdata/internal/store"
 )
 
@@ -45,7 +46,11 @@ func addFile(t *testing.T, e *Engine, dir, name, text string) store.UpsertFileRe
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, _, sig := fileStatMeta(info)
+	id, err := policy.FileIdentity(path, info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := fileSignature(id, info)
 	f, err := e.Store.UpsertFileInventory(t.Context(), store.FileRecord{
 		RootID: "r", RelativePath: name, AbsolutePath: path, Filename: name,
 		FileFamily: "text", SizeBytes: info.Size(), ModifiedAt: info.ModTime().UnixMilli(),

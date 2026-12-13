@@ -6,11 +6,13 @@ package agentsetup
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -37,6 +39,8 @@ func testInstaller(t *testing.T) (Installer, string) {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
 	for _, name := range []string{"CODEX_HOME", "HERMES_HOME", "CLAUDE_CONFIG_DIR"} {
 		t.Setenv(name, "")
 	}
@@ -80,18 +84,31 @@ func absent(t *testing.T, path string) {
 
 func TestInstallerLocalClients(t *testing.T) {
 	i, home := testInstaller(t)
+	// Exercise native Windows arguments even when the test host is Unix.
+	i.Binary = `C:\Users\My Name\程序\cyberdata.exe`
+	i.Socket = `\\.\pipe\cyberdata-S-1-5-21-123`
+	const command = `"C:\\Users\\My Name\\程序\\cyberdata.exe"`
+	const socket = `"\\\\.\\pipe\\cyberdata-S-1-5-21-123"`
 	clients := []struct{ name, config, skill string }{
 		{"hermes", ".hermes/config.yaml", ".hermes/skills/cyberdata-search/SKILL.md"},
 		{"codex", ".codex/config.toml", ".agents/skills/cyberdata-search/SKILL.md"},
 		{"claude-code", ".claude.json", ".claude/skills/cyberdata-search/SKILL.md"},
 		{"claude-desktop", "Library/Application Support/Claude/claude_desktop_config.json", ""},
 	}
-	if runtime.GOOS != "darwin" {
+	switch runtime.GOOS {
+	case "darwin":
+	case "windows":
+		clients[3].config = "AppData/Roaming/Claude/claude_desktop_config.json"
+	default:
 		clients = clients[:3]
 	}
 	for _, c := range clients {
 		before := runSetup(t, i, c.name, "", "status")
-		if before.Managed || !before.NeedsInstall || before.ConfigPath != "~/"+c.config {
+		displayHome := "~"
+		if runtime.GOOS == "windows" {
+			displayHome = home
+		}
+		if before.Managed || !before.NeedsInstall || before.ConfigPath != filepath.Join(displayHome, c.config) {
 			t.Fatalf("unexpected new client status: %+v", before)
 		}
 		path := filepath.Join(home, c.config)
@@ -102,7 +119,8 @@ func TestInstallerLocalClients(t *testing.T) {
 				t.Fatalf("unexpected installed status: %+v", s)
 			}
 		}
-		if strings.Count(content(t, path), i.Socket) != 1 {
+		data := content(t, path)
+		if strings.Count(data, command) != 1 || strings.Count(data, socket) != 1 {
 			t.Fatalf("%s registration missing or duplicated", c.name)
 		}
 		if c.skill != "" && content(t, filepath.Join(home, c.skill)) != string(Skill) {
@@ -110,7 +128,7 @@ func TestInstallerLocalClients(t *testing.T) {
 		}
 	}
 	for _, c := range clients {
-		if !strings.Contains(content(t, filepath.Join(home, c.config)), i.Socket) {
+		if !strings.Contains(content(t, filepath.Join(home, c.config)), socket) {
 			t.Fatal("other client's removal changed this registration")
 		}
 		for range 2 {
@@ -270,6 +288,9 @@ func TestInstallerRejectsUnsafeTargets(t *testing.T) {
 				dest = "other"
 			}
 			if err := os.Symlink(dest, filepath.Join(dir, name)); err != nil {
+				if runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1314)) { // ERROR_PRIVILEGE_NOT_HELD
+					t.Skip("creating symlinks requires Developer Mode or elevation")
+				}
 				t.Fatal(err)
 			}
 			if _, err := i.Run("hermes", "", "install"); err == nil {

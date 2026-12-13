@@ -14,7 +14,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/RamboRogers/cyberdata/internal/extract"
@@ -149,7 +148,7 @@ func (req sampleRequest) sample() sampleResponse {
 	if info.Size() == 0 {
 		return sampleResponse{Code: "empty_file"}
 	}
-	if _, _, sig := fileStatMeta(info); sig != req.Signature {
+	if !matchesSignature(fp, info, req.Signature) {
 		return sampleResponse{Code: "file_changed"}
 	}
 	var reply sampleResponse
@@ -188,7 +187,7 @@ func (req sampleRequest) sample() sampleResponse {
 	if err != nil {
 		return sampleResponse{Code: "stat_failed"}
 	}
-	if _, _, sig := fileStatMeta(info); sig != req.Signature {
+	if !matchesSignature(fp, info, req.Signature) {
 		return sampleResponse{Code: "file_changed"}
 	}
 	return reply
@@ -213,24 +212,8 @@ func sampleIsolated(ctx context.Context, req sampleRequest) sampleResponse {
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, "__sample")
-	// Cancel all work in the isolated process group together.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); errors.Is(err, syscall.ESRCH) {
-			return os.ErrProcessDone
-		} else {
-			return err
-		}
-	}
 	cmd.Env = []string{"GOMAXPROCS=1", "GORACE=atexit_sleep_ms=0"}
-	if base, err := os.UserCacheDir(); err == nil {
-		dir := filepath.Join(base, "cyberdata", "wasm")
-		if os.MkdirAll(dir, 0700) == nil {
-			if info, err := os.Lstat(dir); err == nil && info.IsDir() && info.Mode().Perm()&0077 == 0 {
-				cmd.Env = append(cmd.Env, "CYBERDATA_WASM_CACHE="+dir)
-			}
-		}
-	}
+	configureSampleHelper(cmd)
 	cmd.Stdin = bytes.NewReader(data)
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {

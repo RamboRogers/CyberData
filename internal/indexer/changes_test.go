@@ -118,9 +118,7 @@ func TestWatcherScopedWritesMovesAndSafety(t *testing.T) {
 		return p
 	}
 	external := t.TempDir()
-	if err := os.Symlink(external, filepath.Join(dir, "link")); err != nil {
-		t.Fatal(err)
-	}
+	addWatchTestLink(t, external, filepath.Join(dir, "link"))
 	ignored := write(dir, "unreported.txt")
 	safe := write(dir, "A%_1/letter.txt")
 	watchNow(t, e, safe, safe, filepath.Join(dir, "A%_1"), write(dir, "private/hidden.txt"),
@@ -149,6 +147,24 @@ func TestWatcherScopedWritesMovesAndSafety(t *testing.T) {
 	}
 	if _, err := os.Stat(ignored); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCaseOnlyRenameKeepsOneFile(t *testing.T) {
+	e, dir := testEngine(t)
+	original := addFile(t, e, dir, "Invoice.txt", "paid")
+	oldPath, newPath := filepath.Join(dir, "Invoice.txt"), filepath.Join(dir, "invoice.txt")
+	if err := os.Rename(oldPath, newPath); err != nil {
+		t.Fatal(err)
+	}
+	watchNow(t, e, newPath)
+	watchNow(t, e, oldPath)
+	if err := e.ScanRoot(t.Context(), "r", "manual"); err != nil {
+		t.Fatal(err)
+	}
+	files, err := e.Store.ListFilesInRoot(t.Context(), "r")
+	if err != nil || len(files) != 1 || files[0].FileID != original.FileID || files[0].RelativePath != "invoice.txt" {
+		t.Fatalf("case-only rename: %+v, %v", files, err)
 	}
 }
 

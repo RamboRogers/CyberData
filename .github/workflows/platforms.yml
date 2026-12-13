@@ -1,0 +1,46 @@
+name: Standalone service
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, windows-11-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      CGO_ENABLED: '0'
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: go test ./...
+      - if: runner.os == 'macOS'
+        run: go build -trimpath -o bin/ ./cmd/cyberdata
+      - if: runner.os == 'macOS'
+        run: python3 scripts/test-service.py bin/cyberdata
+      - if: runner.os == 'Windows'
+        run: python scripts/build-standalone.py --test-native
+      - if: runner.os == 'Linux'
+        run: python3 scripts/build-standalone.py --test-native
+      - uses: actions/upload-artifact@v4
+        if: runner.os != 'macOS' && github.event_name != 'pull_request'
+        with:
+          name: CyberData-${{ runner.os }}-${{ runner.arch }}
+          path: dist/standalone/CyberData-*
+          if-no-files-found: error
+          retention-days: 7

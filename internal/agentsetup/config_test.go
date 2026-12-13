@@ -25,6 +25,11 @@ func TestConfigureRoundTrip(t *testing.T) {
 		{"hermes", "mcp_servers:\n    # x\n    other:\n      command: a\nother: '1'\n"},
 		{"hermes", "settings: text\r\nmcp_servers:\r\n  another: {}\r\n"},
 		{"codex", ""},
+		{"codex", `[projects.'C:\Users\me\Project #1']
+trust_level = "trusted"
+[projects."D:\\Code\\project"]
+trust_level = "trusted"
+`},
 		{"codex", `[[skills.config]]
 path="/Users/jane/.agents/skills/x"
 enabled = true
@@ -110,7 +115,7 @@ func TestConfigureKeepsExisting(t *testing.T) {
 func TestConfigureRejectsUnsafe(t *testing.T) {
 	for client, cases := range map[string][]string{
 		"hermes":         {"{{", "[]", "docs: first\n---\ndocs: second", "mcp_servers: []", "mcp_servers: {}\nmcp_servers: {}"},
-		"codex":          {"[broken", "bad config", "value='''not closed", "args=[", "value=", "value='unclosed", "mcp_servers = {}"},
+		"codex":          {"[broken", "bad config", "value='''not closed", "args=[", "value=", "value='unclosed", "mcp_servers = {}", `[mcp_servers."cyber\u0064ata"]`},
 		"claude-code":    {`{"mcpServers":[]}`, `{"password":"TOP_SECRET"`, `{"mcpServers":{},"mcpServers":{}}`},
 		"claude-desktop": {`# invalid`, `null`},
 		"bad":            {""},

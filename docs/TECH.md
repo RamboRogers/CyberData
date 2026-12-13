@@ -15,7 +15,7 @@ The Go module and [embedded schema](../internal/store/schema.sql) define the cur
 
 ### Portable PDF reading and visual analysis
 
-The isolated process opens the source through the same containment and revision checks as other formats. PDFium runs under wazero in the Go binary with an empty guest filesystem, no path to the original document, no network access and 256 MiB of linear memory. A bounded seekable reader meters PDFium's requests. Large documents can supply selected pages without loading all their bytes. The standalone service can cache compiled engine code in a private directory. The hardened Mac app uses the `cyberdata_nojit` build tag to interpret the same module without an executable memory entitlement or a compilation cache. Documents, page images and prompts never enter that cache.
+The isolated process opens the source through the same containment and revision checks as other formats. PDFium runs under wazero in the Go binary with an empty guest filesystem, no path to the original document, no network access and 256 MiB of linear memory. A bounded seekable reader meters PDFium's requests. Large documents can supply selected pages without loading all their bytes. The standalone Unix service can cache compiled engine code in a private directory. Documents, page images and prompts never enter that cache. Windows and the hardened Mac app (built with `cyberdata_nojit`) interpret the same module without a compilation cache.
 
 The service uses the PDF text layer when useful. For authorized sparse pages, it sends up to three reduced images in separate requests to the current VLM. Solid white pages produce no automatic JPEG. The explicit viewer can render a single page even when it already has embedded text. Each JPEG has a 1,280-pixel maximum long edge and 2 MiB encoded limit. The page client rejects public network destinations, redirects and proxies. Model credentials remain in the service.
 
@@ -37,8 +37,8 @@ A zero-byte entry never reaches the job queue. Truncation invalidates the old in
 
 | Layer | Choice | Why and trade-off |
 | --- | --- | --- |
-| Runtime and packaging | **Go**, CGO-free core, one executable for macOS and Linux | The daemon and MCP relay ship in the same binary. Target macOS arm64 and Linux amd64/arm64 first. No separate frontend runtime, model runtime, or DB server on the CyberData host. |
-| Filesystem inventory | Go `io/fs`, `path/filepath`, descriptor-relative filesystem access, and [`fsnotify`](https://github.com/fsnotify/fsnotify) | Fast local notifications with per-directory registration; periodic reconciliation remains authoritative. Linux inotify and macOS kqueue have different behavior and limits. Degrade to scheduled walks when watches are unavailable or unreliable, including on network mounts. |
+| Runtime and packaging | **Go**, CGO-free core, one executable for macOS, Linux and Windows | The daemon and MCP relay ship in the same binary. Build for macOS arm64 and Linux and Windows amd64/arm64. No separate frontend runtime, model runtime, or DB server on the CyberData host. |
+| Filesystem inventory | Go `io/fs`, `path/filepath`, descriptor-relative filesystem access, and [`fsnotify`](https://github.com/fsnotify/fsnotify) | Fast local notifications with per-directory registration; periodic reconciliation remains authoritative. Linux inotify, macOS kqueue and Windows ReadDirectoryChangesW have different behavior and limits. Degrade to scheduled walks when watches are unavailable or unreliable, including on network mounts. |
 | Storage and queue | [`modernc.org/sqlite`](https://pkg.go.dev/modernc.org/sqlite), `database/sql`, SQLite [WAL](https://www.sqlite.org/wal.html) and [FTS5](https://www.sqlite.org/fts5.html) | CGO-free embedded database; persistent jobs, metadata, and indexes share transaction boundaries. Keep WAL and the database on a local filesystem, even when a source root is remote. Confirm compiled FTS5 and migration compatibility for each release build. |
 | Semantic search | SQLite `float32` BLOBs, exact cosine in Go, reciprocal rank fusion with lexical candidates | No extension, index daemon, or native build step. Exact vector work grows with the number of eligible vectors and dimensions. Keep `VectorSearcher` replaceable; benchmark before introducing an approximate index. |
 | Extraction | Metered Go readers; stdlib ZIP/XML for OOXML and ODF, streaming HTML and notebook readers, Go image decoders, and embedded PDFium WebAssembly through Go for PDF text and rendering | CGO-free probe worked locally with no office/PDF converter. Native release builds still need qualification. Advanced codecs, video frames, and ASR stay optional. See [extraction decisions and coverage](EXTRACTION.md). |
@@ -51,7 +51,7 @@ A zero-byte entry never reaches the job queue. Truncation invalidates the old in
 
 ```text
  Hermes / Claude ── stdio ──> cyberdata mcp stdio
-                                     │ owner-only Unix socket
+                                     │ private socket or named pipe
                                      ▼
  Browser ──> localhost dashboard ──> cyberdata serve <── optional TLS /mcp
                                      │
@@ -63,7 +63,7 @@ A zero-byte entry never reaches the job queue. Truncation invalidates the old in
 ```
 
 - `cyberdata serve --config /absolute/path/to/cyberdata.yaml` is the only process that opens the database or watches roots. Lock the state directory to prevent a second daemon. Shutdown stops new leases, bounds draining, and leaves interrupted work recoverable.
-- `cyberdata mcp stdio` is the same binary running a thin SDK-based relay over a Unix socket. Only MCP frames go to stdout. Local clients must run as the same trusted OS user; that transport is search-only by default. A missing daemon is an explicit connection error, not permission to spawn another writer.
+- `cyberdata mcp stdio` is the same binary running a thin SDK-based relay over a Unix socket or a local Windows named pipe. The pipe grants access to the service user and the client verifies the pipe owner before sending requests. Only MCP frames go to stdout. Local clients must run as the same trusted OS user; that transport is search-only by default. A missing daemon is an explicit connection error, not permission to spawn another writer.
 - Use one application service for `search_files`, `inspect_file`, `find_in_file`, `read_file`, and `get_index_status`. Tool results include structured JSON and a concise text fallback. Dashboard routes call the same service directly. Operator-only model tools are not discoverable by a search credential and enforce authorization again at call time.
 - Dashboard default: `127.0.0.1:8766`. Opt-in remote MCP: `/mcp`, separate search/operator permissions, TLS, and per-client root scopes. The dashboard remains local by default. Host/Origin checks are not substitutes for authentication. Use authenticated browser sessions and CSRF protection for state-changing dashboard routes.
 
@@ -120,9 +120,9 @@ Approve destinations explicitly. Use HTTPS unless an operator accepts a specific
 ## Local state, observability, and packaging
 
 - **Configuration:** use YAML as bootstrap input for initial roots, subfolder rules, schedule, and model profiles. After initialization, SQLite's versioned settings are authoritative for dashboard and permitted MCP edits; edits to bootstrap YAML do not silently overwrite operator changes. Only dashboard operators edit subfolder rules after bootstrap. Startup-only options such as listener and state directory remain startup configuration. Allow a state-directory override; use conventional per-user application state by default.
-- **State and recovery:** keep the index and WAL outside watched roots in a private state directory. Use an owner-only socket in a short private runtime path (Unix socket path limits apply). Enable foreign keys per DB connection, a bounded busy timeout, and WAL for an on-disk DB; keep a single writer. Use versioned migrations and the SQLite backup API; test restoring a backup into a separate state directory before any upgrade. The DB, WAL, and backups are sensitive even when the source file is deleted.
+- **State and recovery:** keep the index and WAL outside watched roots in a private state directory. Use a private Unix socket or Windows named pipe. Enable foreign keys per DB connection, a bounded busy timeout, and WAL for an on-disk DB; keep a single writer. Use versioned migrations and the SQLite backup API; test restoring a backup into a separate state directory before any upgrade. The DB, WAL, and backups are sensitive even when the source file is deleted.
 - **Status:** show per-root counts by family and state, semantic coverage, queue depth and oldest age, errors, scan timestamps, model health/latency, DB size, and rebuild progress. Separate minimal process liveness from readiness and degraded modes. Show detailed status only to authorized callers; never include content, queries, prompts, absolute paths, or secrets in routine logs. Dashboard search gives the same authorized results as MCP.
-- **Release:** pin the Go toolchain, Go modules, and SQLite driver version. In CI run unit and integration tests, race checks on supported native runners, and `CGO_ENABLED=0` release builds. Smoke-test native macOS and Linux artifacts without FFmpeg or other optional helpers installed. Run as a non-root service user; grant only the filesystem permissions required by approved roots.
+- **Release:** pin the Go toolchain, Go modules, and SQLite driver version. In CI run unit and integration tests, race checks on supported native runners, and `CGO_ENABLED=0` release builds. Smoke-test native macOS, Linux and Windows artifacts without FFmpeg or other optional helpers installed. Run as a non-root service user; grant only the filesystem permissions required by approved roots.
 
 ## Acceptance gates
 

@@ -23,9 +23,11 @@ import (
 func TestLocalAgentSetup(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("HERMES_HOME", "")
+	t.Setenv("CYBERDATA_STATE_DIR", t.TempDir())
+	t.Setenv("CYBERDATA_SOCKET", "")
 	cfg := config.Defaults()
-	cfg.StateDir = t.TempDir()
 	srv := NewServer(service.New(nil, nil, nil, cfg))
 	mux := srv.Handler()
 	const base = "http://127.0.0.1:8766/api/agents/"

@@ -277,10 +277,16 @@ func codexConfig(data []byte, block string, remove bool) ([]byte, string, error)
 		} else if !assignment || strings.TrimSpace(val) == "" {
 			return data, "", errConfig
 		}
+		key = tomlKey.Replace(key)
+		// Codex writes trusted Windows project paths as quoted table keys.
+		// A literal projects. prefix cannot configure an MCP server. Keep
+		// rejecting escapes that could disguise a server's name elsewhere.
+		if header && strings.HasPrefix(key, "projects.") {
+			continue
+		}
 		if strings.Contains(key, "\\") {
 			return data, "", errConfig
 		}
-		key = tomlKey.Replace(key)
 		if key == "mcp_servers" && (!header || strings.HasPrefix(line, "[[")) {
 			if strings.Contains(val, "cyberdata") {
 				return data, "existing", nil

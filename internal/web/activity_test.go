@@ -69,7 +69,9 @@ func TestActivityRoutes(t *testing.T) {
 	}
 	raw := call("GET", "/api/activity?root_id=files&state=active&limit=1&offset=0", false, 200)
 	for _, private := range []string{job.LeaseToken, "lease_token", "pipeline_key", root.AbsolutePath} {
-		if strings.Contains(raw, private) {
+		// Match JSON escapes as well, including Windows directory separators.
+		encoded, _ := json.Marshal(private)
+		if strings.Contains(raw, string(encoded[1:len(encoded)-1])) {
 			t.Fatalf("sensitive value in public activity response: %s", raw)
 		}
 	}

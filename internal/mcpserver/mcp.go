@@ -17,7 +17,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// Backend abstracts direct in-process Service calls (HTTP /mcp) vs Unix socket IPC relay (stdio).
+// Backend abstracts direct in-process Service calls (HTTP /mcp) vs local IPC relay (stdio).
 type Backend interface {
 	SearchFiles(ctx context.Context, req service.SearchRequest) (*service.SearchResponse, error)
 	InspectFile(ctx context.Context, fileID string) (*service.InspectResponse, error)
@@ -274,7 +274,7 @@ func NewServer(backend Backend, operatorSvc *service.Service) *mcp.Server {
 	return srv
 }
 
-// RunStdio starts the local stdio MCP relay talking to the running daemon over Unix socket.
+// RunStdio connects the stdio MCP relay to the running daemon over local IPC.
 func RunStdio(ctx context.Context, socketPath string) error {
 	backend := &IPCBackend{Client: ipc.NewClient(socketPath)}
 	srv := NewServer(backend, nil) // local stdio is search-only by default

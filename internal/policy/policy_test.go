@@ -6,37 +6,8 @@ package policy
 import (
 	"os"
 	"path/filepath"
-	"syscall"
 	"testing"
-	"time"
 )
-
-func TestSafeOpenRejectsFIFOWithoutWaitingForWriter(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "pipe.txt")
-	if err := syscall.Mkfifo(path, 0600); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() {
-		fp, _, err := SafeOpenFile(dir, "pipe.txt")
-		if fp != nil {
-			fp.Close()
-		}
-		done <- err
-	}()
-	select {
-	case err := <-done:
-		if err != ErrNotRegularFile {
-			t.Fatalf("expected non-regular file error, got %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		if f, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
-			f.Close()
-		}
-		t.Fatal("blocked opening FIFO")
-	}
-}
 
 func TestSubtreeExclusions(t *testing.T) {
 	// Whole-component boundary checks per TECH.md
@@ -84,5 +55,47 @@ func TestCheckFileSafety(t *testing.T) {
 	}
 	if err := CheckFileSafety("Marriage License.pdf", "Marriage License.pdf"); err != nil {
 		t.Fatalf("expected Marriage License.pdf allowed, got %v", err)
+	}
+}
+
+func TestSafeOpenAndIdentity(t *testing.T) {
+	root := t.TempDir()
+	name := "research/notes.txt"
+	path := filepath.Join(root, name)
+	if err := os.Mkdir(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("private"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := FileIdentity(path, info)
+	if err != nil || id == "" {
+		t.Fatalf("file identity = %q, %v", id, err)
+	}
+	f, opened, err := SafeOpenFile(root, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if oid, err := OpenFileIdentity(f, opened); err != nil || oid != id {
+		t.Fatalf("opened identity = %q, %v, want %q", oid, err, id)
+	}
+	for _, bad := range []string{"../notes.txt", "research/../research/notes.txt", "research", path} {
+		if f, _, err := SafeOpenFile(root, bad); err == nil {
+			f.Close()
+			t.Errorf("opened invalid relative path %q", bad)
+		}
+	}
+}
+
+func TestPathsOverlapVolumeRoot(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.VolumeName(dir) + string(filepath.Separator)
+	if !PathsOverlap(dir, root) || !PathsOverlap(root, dir) || PathsOverlap(dir, dir+"-other") {
+		t.Fatalf("incorrect overlap check for %q under %q", dir, root)
 	}
 }

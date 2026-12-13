@@ -5,8 +5,25 @@ package store
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 )
+
+func TestDatabasePathIsLiteral(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "Work #1 %20", "cyberdata.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetSchedule(t.Context(), "03:00", "Local", "test"); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestDualVectorLifecycleAndCosine(t *testing.T) {
 	ctx := context.Background()

@@ -22,11 +22,12 @@ type file struct {
 	root *os.Root
 	name string
 	mode fs.FileMode
+	acl  string
 	data []byte
 }
 
 func readFile(root *os.Root, name string) (file, error) {
-	f := file{root: root, name: name, mode: 0600}
+	f := file{root: root, name: name, mode: defaultMode}
 	if !filepath.IsLocal(name) || name == "." {
 		return f, errors.New("invalid client location")
 	}
@@ -54,6 +55,10 @@ func readFile(root *os.Root, name string) (file, error) {
 		return f, errors.New("cannot read the client file")
 	}
 	defer in.Close()
+	f.acl, err = fileACL(in)
+	if err != nil {
+		return f, errors.New("cannot verify the client file permissions")
+	}
 	f.data, err = io.ReadAll(io.LimitReader(in, maxFileSize+1))
 	if err != nil || len(f.data) > maxFileSize {
 		return f, errors.New("cannot read the client file or it exceeds 8 MiB")
@@ -81,6 +86,14 @@ func (f file) replace(data []byte) error {
 			return err
 		}
 		defer f.root.Remove(tmp)
+		// A Windows replacement inherits its directory's ACL. Don't copy
+		// secrets into it if that would change the original permissions.
+		if f.acl != "" {
+			if acl, checkErr := fileACL(out); checkErr != nil || acl != f.acl || f.mode&0200 == 0 {
+				out.Close()
+				return fs.ErrPermission
+			}
+		}
 		_, err = out.Write(data)
 		if err == nil {
 			err = out.Chmod(f.mode)
@@ -96,7 +109,8 @@ func (f file) replace(data []byte) error {
 		}
 	}
 	now, err := readFile(f.root, f.name)
-	if err != nil || !same(now.data, f.data) || (now.data != nil && now.mode != f.mode) {
+	changedPermissions := now.data != nil && (now.mode != f.mode || f.acl != "" && f.acl != now.acl)
+	if err != nil || !same(now.data, f.data) || changedPermissions {
 		return errors.New("file changed while installing")
 	}
 	if data == nil {

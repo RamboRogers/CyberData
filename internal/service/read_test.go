@@ -41,7 +41,12 @@ func TestSourceReadsRespectRevisionAndScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(root.AbsolutePath, "notes.txt")
+	// The database and agent-facing API use slash-separated paths even on Windows.
+	const relative = "Project files/打合せ.txt"
+	path := filepath.Join(root.AbsolutePath, filepath.FromSlash(relative))
+	if err := os.Mkdir(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(path, []byte("one\ntwo\nthree\nfour\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -53,6 +58,9 @@ func TestSourceReadsRespectRevisionAndScope(t *testing.T) {
 		t.Fatalf("files = %v, err = %v", files, err)
 	}
 	f := files[0]
+	if f.RelativePath != relative || f.AbsolutePath != path {
+		t.Fatalf("unexpected indexed paths: %q, %q", f.RelativePath, f.AbsolutePath)
+	}
 	find := FindInFileRequest{FileID: f.FileID, Query: "three", MaxHits: 1}
 	read := ReadFileRequest{FileID: f.FileID, FileRevision: f.FileRevision, Selector: extract.Selector{Kind: "lines", Start: 2, Count: 2}}
 	hits, err := svc.FindInFile(ctx, find)

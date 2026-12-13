@@ -550,7 +550,7 @@ func (e *Engine) isFilePermittedForModel(ctx context.Context, f *store.FileRecor
 	// A file can be truncated between watcher ticks. Do not send even
 	// filename metadata for a now-empty placeholder.
 	info, err := os.Lstat(current.AbsolutePath)
-	if err != nil || !info.Mode().IsRegular() {
+	if err != nil || !info.Mode().IsRegular() || policy.IsLinkOrPlaceholder(info) {
 		return false
 	}
 	if info.Size() == 0 {

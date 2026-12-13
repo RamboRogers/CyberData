@@ -17,7 +17,10 @@ import (
 )
 
 //go:embed cyberdata-search/SKILL.md
-var Skill []byte
+var embeddedSkill []byte
+
+// Keep the installed skill and its receipt hash stable across CRLF checkouts.
+var Skill = bytes.ReplaceAll(embeddedSkill, []byte("\r\n"), []byte("\n"))
 
 // Version tracks the installed CyberData Search skill independently of the app.
 const Version = "1.0.0"

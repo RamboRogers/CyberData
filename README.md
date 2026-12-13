@@ -4,11 +4,11 @@
 
 Ask Hermes what you paid for a roof replacement. It can find the paid invoice, check the warranty and tell you who to call. You get the number, the invoice reference and the pages to verify them.
 
-CyberData builds one local index on macOS or Linux. Connect Hermes Agent, Codex, Claude Code or Claude Desktop and reuse the same index across conversations. You can run search, embeddings and summaries on your own machine.
+CyberData builds one local index on macOS, Linux or Windows. Connect Hermes Agent, Codex, Claude Code or Claude Desktop and reuse the same index across conversations. You can run search, embeddings and summaries on your own machine.
 
 **[Download CyberData 0.1.0 for Mac](https://github.com/RamboRogers/CyberData/releases/download/v0.1.0/CyberData-0.1.0-macOS-arm64.dmg)** · Apple silicon · macOS 13 or later
 
-[Release notes and installation](https://github.com/RamboRogers/CyberData/releases/tag/v0.1.0) · [SHA-256 checksum](https://github.com/RamboRogers/CyberData/releases/download/v0.1.0/CyberData-0.1.0-macOS-arm64.dmg.sha256) · [Build from source](#try-it-with-one-folder)
+[Mac release notes](https://github.com/RamboRogers/CyberData/releases/tag/v0.1.0) · [DMG checksum](https://github.com/RamboRogers/CyberData/releases/download/v0.1.0/CyberData-0.1.0-macOS-arm64.dmg.sha256) · [Omarchy one-liner](#omarchy) · [Linux](#linux) · [Windows](#windows) · [Build from source](#install)
 
 Built by **Matthew Rogers** · [@matthewrogers on X](https://x.com/matthewrogers) · [RamboRogers on GitHub](https://github.com/RamboRogers)
 
@@ -34,9 +34,46 @@ The useful detail is on the **first page CyberData didn’t preview**. The index
 
 *This December 2026 example uses fictional household records, a fictional contractor and a reserved example phone number. The installed Hermes Agent ran real CyberData MCP calls with scripted local model responses. The film restyles the exchange for readability. [See the retrieval steps](docs/overview.md#how-the-demo-was-verified).*
 
-## Try it with one folder
+## Install
 
-With [Go 1.27.5 or newer](go.mod) installed, run these commands from the repository root on macOS or Linux.
+The standalone service includes the browser dashboard, PDF reader and local MCP relay. Run it as your regular user. Once it starts, open [CyberData](http://127.0.0.1:8766/#folders) and leave the terminal open. **Ctrl+C** stops the service and keeps your index.
+
+### Omarchy
+
+This one line uses [Omarchy’s package manager](https://learn.omacom.io/2/the-omarchy-manual/66/other-packages) to install Go, builds CyberData from `main` into `~/.local/bin` and starts it.
+
+```sh
+omarchy pkg add go && CGO_ENABLED=0 GOBIN="$HOME/.local/bin" go install -trimpath github.com/RamboRogers/cyberdata/cmd/cyberdata@main && "$HOME/.local/bin/cyberdata" serve
+```
+
+To start it again, run `~/.local/bin/cyberdata serve`.
+
+### Linux
+
+On x86-64 or ARM64, install [Go 1.27.5 or newer](https://go.dev/doc/install) and run these commands. The first builds the current `main` branch for your machine. No clone or system service is required.
+
+```sh
+CGO_ENABLED=0 GOBIN="$HOME/.local/bin" go install -trimpath github.com/RamboRogers/cyberdata/cmd/cyberdata@main
+"$HOME/.local/bin/cyberdata" serve
+```
+
+For a local checkout, run `CGO_ENABLED=0 GOBIN="$HOME/.local/bin" go install -trimpath ./cmd/cyberdata` from the repository root instead of the first command. Linux stores the index in `~/.local/state/cyberdata`.
+
+### Windows
+
+On x64 or ARM64, install [Go 1.27.5 or newer](https://go.dev/doc/install) for Windows. [Download the source ZIP](https://github.com/RamboRogers/CyberData/archive/refs/heads/main.zip), extract it, then open PowerShell in the folder containing `go.mod`. Build and start the native executable.
+
+```powershell
+$env:CGO_ENABLED = '0'
+go build -trimpath -o "$env:LOCALAPPDATA\Programs\CyberData\cyberdata.exe" ./cmd/cyberdata
+if ($LASTEXITCODE -eq 0) { & "$env:LOCALAPPDATA\Programs\CyberData\cyberdata.exe" serve }
+```
+
+To restart, run `& "$env:LOCALAPPDATA\Programs\CyberData\cyberdata.exe" serve`. The index lives in `%LOCALAPPDATA%\CyberData`. Choose a local drive folder such as `C:\Users\you\Documents\Invoices`. CyberData skips junctions and cloud placeholders and does not accept network shares or mapped network drives on Windows.
+
+### macOS
+
+Install the [Mac app](docs/RELEASE.md#install-from-a-release) or run the standalone service with [Go 1.27.5 or newer](go.mod) from the repository root.
 
 ```sh
 CGO_ENABLED=0 go build -trimpath -o bin/cyberdata ./cmd/cyberdata
@@ -45,7 +82,9 @@ CGO_ENABLED=0 go build -trimpath -o bin/cyberdata ./cmd/cyberdata
 
 Prefer a Mac menu bar app? With Xcode Command Line Tools installed, run `./macos/build.sh`, then `open bin/CyberData.app`. Choose **Start Local Service** if no service is running.
 
-1. Open the [local dashboard](http://127.0.0.1:8766/#folders). Add **only the `docs/demo` folder** from this checkout. It contains [Roof Replacement 2024.pdf](docs/demo/Roof%20Replacement%202024.pdf).
+## Try it with one folder
+
+1. Save [Roof Replacement 2024.pdf](https://raw.githubusercontent.com/RamboRogers/CyberData/main/docs/demo/Roof%20Replacement%202024.pdf) in an empty folder, or use [`docs/demo`](docs/demo) from a checkout. Open the [local dashboard](http://127.0.0.1:8766/#folders) and add **only that folder**.
 2. In **Search**, choose **Keyword** and search for `roof replacement`. Open the PDF and check the payment on page 1.
 3. Choose **Find in File**, search for `Warranty desk` and open the hit on **page 4**. Select **View page** to compare the number and expiration date against the original.
 
@@ -60,7 +99,7 @@ Open [**AI Connect**](http://127.0.0.1:8766/#connect) on the machine running Cyb
 | Codex | User search skill and local MCP entry |
 | Claude Code | User search skill and local MCP entry |
 | Hermes Agent | Search skill, MCP entry and a removable local-search rule for the selected profile |
-| Claude Desktop on macOS | Local MCP entry. Download the skill ZIP for separate upload in Claude. |
+| Claude Desktop on macOS or Windows | Local MCP entry. Download the skill ZIP for separate upload in Claude. |
 
 ![AI Connect shows the Hermes profile, search skill, MCP connection and local search rule before installation.](docs/media/ai-connect.png)
 
@@ -94,7 +133,7 @@ You decide which files can be found, which models can process them and which age
 
 ![Home documents with separate model permissions and exclusions for Personal and Taxes.](docs/media/folders.png)
 
-**For an entirely local workflow, use local indexing models and a local agent model.** Keep the dashboard on its default loopback address. The local relay uses an owner-only Unix socket. HTTP MCP is off by default. Treat the SQLite index and its backups as sensitive because they can contain text, paths and summaries.
+**For an entirely local workflow, use local indexing models and a local agent model.** Keep the dashboard on its default loopback address. The local relay uses an owner-only Unix socket on macOS and Linux or a named pipe restricted to your Windows account. HTTP MCP is off by default. Treat the SQLite index and its backups as sensitive because they can contain text, paths and summaries.
 
 ### Excluding subfolders
 

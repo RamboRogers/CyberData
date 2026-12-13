@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
+	_ "time/tzdata" // Include IANA schedules even without a system time zone database.
 
 	"gopkg.in/yaml.v3"
 )
@@ -75,23 +75,14 @@ func DefaultStateDir() string {
 	if env := os.Getenv("CYBERDATA_STATE_DIR"); env != "" {
 		return env
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return filepath.Join(os.TempDir(), "cyberdata")
-	}
-	return filepath.Join(home, ".local", "state", "cyberdata")
+	return defaultStateDir()
 }
 
 func DefaultSocketPath() string {
 	if env := os.Getenv("CYBERDATA_SOCKET"); env != "" {
 		return env
 	}
-	// Stable owner-only path across shells and MCP clients (under 104-byte macOS sun_path limit).
-	p := filepath.Join(DefaultStateDir(), "cyberdata.sock")
-	if len(p) <= 96 {
-		return p
-	}
-	return fmt.Sprintf("/tmp/cyberdata-%d.sock", os.Getuid())
+	return SocketPathForStateDir(DefaultStateDir())
 }
 
 func Defaults() *Config {
@@ -116,12 +107,7 @@ func localTimezone() string {
 	if tz := os.Getenv("TZ"); tz != "" {
 		return tz
 	}
-	if target, err := os.Readlink("/etc/localtime"); err == nil {
-		if idx := strings.Index(target, "zoneinfo/"); idx >= 0 {
-			return target[idx+len("zoneinfo/"):]
-		}
-	}
-	return "America/New_York"
+	return systemTimezone()
 }
 
 func Load(path string) (*Config, error) {
@@ -171,7 +157,7 @@ func Load(path string) (*Config, error) {
 }
 
 func ExpandHome(p string) string {
-	if p == "~" || strings.HasPrefix(p, "~/") {
+	if p == "~" || len(p) >= 2 && p[0] == '~' && os.IsPathSeparator(p[1]) {
 		if home, err := os.UserHomeDir(); err == nil {
 			if p == "~" {
 				return home

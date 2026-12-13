@@ -33,7 +33,7 @@ func changeInfo(root, rel string, exclusions []string) (fs.FileInfo, error) {
 		if err != nil {
 			return nil, err
 		}
-		if info.Mode()&os.ModeSymlink != 0 {
+		if policy.IsLinkOrPlaceholder(info) {
 			return nil, nil
 		}
 		if i == len(parts)-1 {
@@ -121,7 +121,7 @@ func (e *Engine) reconcileChanges(ctx context.Context, root *store.Root, origina
 		if err == nil && (info == nil || !info.IsDir()) {
 			continue
 		}
-		current, err := os.Lstat(root.AbsolutePath)
+		current, err := policy.StatRoot(root.AbsolutePath)
 		if err != nil || !os.SameFile(original, current) {
 			return deleted, store.ErrRevisionConflict
 		}

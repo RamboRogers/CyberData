@@ -69,7 +69,7 @@ func (s *Server) agentSetup(w http.ResponseWriter, r *http.Request) {
 	action := r.PathValue("action")
 	if action == "test" {
 		if !s.testRelay(r.Context()) {
-			writeErr(w, http.StatusBadGateway, errors.New("the local MCP relay could not retrieve index status. Check the executable and socket"))
+			writeErr(w, http.StatusBadGateway, errors.New("the local MCP relay could not retrieve index status. Check the executable and relay paths"))
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})

@@ -4,7 +4,16 @@
 
 ## Start CyberData
 
-Run the commands in this guide from the project root.
+See the [Omarchy one-liner](../README.md#omarchy), [general Linux installation](../README.md#linux) or [Windows PowerShell instructions](../README.md#windows). For the source builds below, run commands from the project root.
+
+The standalone service runs in the foreground. Start it using the same account as your agent clients. Press **Ctrl+C** to stop it. The menu bar app and **Reveal in Finder** are specific to macOS.
+
+| Platform | Default index | Local MCP transport |
+| --- | --- | --- |
+| Linux and macOS | `~/.local/state/cyberdata/cyberdata.db` | Unix socket with mode `0600` |
+| Windows | `%LOCALAPPDATA%\CyberData\cyberdata.db` | Local named pipe restricted to the current account |
+
+On Windows, choose a folder on a local drive. Type the full drive path to switch drives in **Folders**. Network shares, mapped network drives, junctions, other reparse points and offline files are skipped. Use single quotes around Windows paths in YAML, for example `path: 'D:\Records\Invoices'`. Use forward slashes for relative exclusions such as `Invoices/Private`. Schedules accept `Local` for the computer's time zone and IANA names for a specific zone.
 
 On macOS 13 or newer, build the menu bar app with Go and the Xcode command line tools.
 
@@ -15,7 +24,7 @@ open bin/CyberData.app
 
 Click the green search lens in Finder or its monochrome counterpart in the menu bar. If a compatible service is already running on this Mac, the menu connects to it. **Connection…** shows the current port, lets you test a new port before saving, and reports whether the PDF renderer is available. Otherwise choose **Start Local Service…** and review the index directory before starting. This launches the bundled Go service with its default settings and opens the dashboard. **Quit & Stop Local Service** stops only the service started by that instance of the menu. Quitting the menu leaves an external service running. **Open Menu Bar at Login** is optional and only starts the menu. The local build uses an ad hoc signature. See the [macOS release guide](RELEASE.md) for the signed DMG workflow.
 
-For a standalone service on macOS or Linux, build the Go executable from the project root. This path also supports a custom YAML bootstrap file.
+For a standalone service on macOS or Linux, build the Go executable from the project root. Every standalone build accepts a custom YAML bootstrap file.
 
 ```sh
 CGO_ENABLED=0 go build -trimpath -o bin/cyberdata ./cmd/cyberdata
@@ -26,7 +35,7 @@ Open [the local dashboard](http://127.0.0.1:8766/). Add a folder in **Folders**,
 
 ### Reading and repairing PDFs
 
-CyberData embeds the same PDFium WebAssembly engine in the Go executable on macOS and Linux. The engine reads existing text and rasterizes requested pages. Go handles resizing, compositing and JPEG encoding. The model receives only authorized, bounded previews. No system PDF viewer, OCR framework, image converter or separate PDF executable is needed.
+CyberData embeds the same PDFium WebAssembly engine in the Go executable on macOS, Linux and Windows. The engine reads existing text and rasterizes requested pages. Go handles resizing, compositing and JPEG encoding. The model receives only authorized, bounded previews. No system PDF viewer, OCR framework, image converter or separate PDF executable is needed.
 
 1. In **Models & System**, select an approved, image-capable summarizer that supports the OpenAI chat completions format. CyberData uses the active profile, so you can switch VLMs without changing the application. The page client connects directly to loopback or private-network addresses.
 2. In **Folders**, allow selected previews for that profile. CyberData skips zero-byte files before curation, extraction, embedding and model calls. If an indexed file becomes empty, its index entry is removed. A later scan picks up the file once it contains data again.
@@ -45,9 +54,9 @@ The first scan checks for files that lacked previews, including older unsupporte
 
 ### Upgrading an existing installation
 
-The daemon serves the dashboard. Updating only the menu app leaves an older daemon's dashboard and features in place. For an existing supervised service, make a consistent SQLite backup, stop the service, replace its executable with the new build and restart with the same arguments, environment and state directory. Preserve the old executable and the backup together for rollback. A replaced executable can prompt macOS to request Documents access again. Allow access for the service if the watched folder is under Documents. The default index is `~/.local/state/cyberdata/cyberdata.db`. Use SQLite's `.backup` command for a live database. Do not copy a running database without its WAL.
+The daemon serves the dashboard. Updating only the menu app leaves an older daemon's dashboard and features in place. For an existing supervised service, make a consistent SQLite backup, stop the service, replace its executable with the new build and restart with the same arguments, environment and state directory. Preserve the old executable and the backup together for rollback. A replaced executable can prompt macOS to request Documents access again. Allow access for the service if the watched folder is under Documents. Use SQLite's `.backup` command for a live database. Do not copy a running database without its WAL.
 
-When upgrading from a version with only a daily rule, the first start imports the previous time and time zone into one editable schedule. Existing folders, exclusions, model grants and jobs stay in SQLite. Subsequent starts respect edits and deletions. The service refuses to take over a live socket, locked index or occupied dashboard port.
+When upgrading from a version with only a daily rule, the first start imports the previous time and time zone into one editable schedule. Existing folders, exclusions, model grants and jobs stay in SQLite. Subsequent starts respect edits and deletions. The service refuses to take over a live relay, locked index or occupied dashboard port.
 
 ### Choosing a check frequency
 
@@ -72,11 +81,11 @@ Automatic starts at 15 minutes. Two batches with changes in the past 15 minutes 
 - **Activity** shows active scans, file jobs, pending retries, failure details and the latest 20 scans. Select a folder or failure reason to narrow a retry. Select a job's filename to inspect it. Stop a scan to interrupt the walk. Cancel a queued job to skip that job for its current file revision. **Cancelled → Requeue** restores it. Completed and cancelled job lists describe current, eligible file revisions.
 - **Pause indexing** suspends live monitoring, periodic checks, full scans, schedules and new job leases. A running file operation may finish. Pause until you resume or choose 15 minutes, 1 hour, 4 hours or 24 hours. The pause deadline survives restart. Search stays available. **Resume indexing** checks for missed changes and continues queued work. An interrupted folder walk restarts from the root and reuses the existing inventory.
 - After a crash the service records interrupted scans and reclaims unfinished jobs without spending an attempt. Temporary failures back off for up to five attempts. Malformed files and permanent failures stay visible for manual review. Retrying a job preserves the same source limits. If a folder goes offline, CyberData retains its index and rechecks access every minute.
-- **[AI Connect](http://127.0.0.1:8766/#connect)** installs the search skill and connects local clients using the active executable and socket paths. Keep the app in a stable location if clients use its bundled executable.
+- **[AI Connect](http://127.0.0.1:8766/#connect)** installs the search skill and connects local clients using the active executable and relay paths. Keep the app in a stable location if clients use its bundled executable.
 
 ## Search with an agent
 
-CyberData 0.1.0 bundles CyberData Search 1.0.0. AI Connect shows the version of the search skill, which has its own release cycle.
+CyberData bundles CyberData Search 1.0.0. AI Connect shows the version of the search skill, which has its own release cycle.
 
 Open **[AI Connect](http://127.0.0.1:8766/#connect)** on the computer running CyberData. Select a client, review the destination paths and click **Install**. CyberData writes the [search skill](../internal/agentsetup/cyberdata-search/SKILL.md) and adds a local MCP connection if the client has no `cyberdata` entry. Existing entries keep their settings, including any remote endpoint or disabled state. Search results and requested excerpts can reach the agent’s model provider.
 
@@ -85,7 +94,7 @@ Open **[AI Connect](http://127.0.0.1:8766/#connect)** on the computer running Cy
 | Hermes Agent | Select the default or an existing named profile. CyberData installs the skill under `skills/`, adds a removable rule to `SOUL.md` and uses `config.yaml` for MCP. Expand **Search local documents first** to preview the rule. The service honors `HERMES_HOME`. |
 | Codex | The skill goes into `~/.agents/skills/cyberdata-search/`. MCP uses `~/.codex/config.toml` or the configured Codex home. |
 | Claude Code | The user skill goes into `~/.claude/skills/cyberdata-search/`. The user-level MCP entry goes into `~/.claude.json`. |
-| Claude Desktop on macOS | **Install MCP** registers the local command. Use **Download ZIP** and [upload the skill in Claude](https://support.claude.com/en/articles/12512180-use-skills-in-claude). |
+| Claude Desktop on macOS or Windows | **Install MCP** registers the local command. Use **Download ZIP** and [upload the skill in Claude](https://support.claude.com/en/articles/12512180-use-skills-in-claude). |
 
 **Test connection** launches the local relay and requests index status without reading a document. It cannot confirm that another app loaded its configuration. Start a fresh conversation or restart the client, then try the example prompt. For other clients, use **View skill**, **Download ZIP** or **Manual setup**. The ZIP contains only `cyberdata-search/SKILL.md`.
 
@@ -108,7 +117,9 @@ Line, page, row, and slide selectors use 1-based starts. Time ranges or resized 
 
 ### Manual MCP setup
 
-For a custom initial configuration use `cyberdata serve --config /absolute/path/to/cyberdata.yaml`. Clients running as the service owner on the same machine can use the local stdio relay.
+For a custom initial configuration use `cyberdata serve --config /absolute/path/to/cyberdata.yaml`. Clients running as the service owner on the same machine can use the local stdio relay. For Windows, use the full path to `cyberdata.exe`. **AI Connect → Manual setup** generates the client configuration for your platform, including PowerShell commands on Windows.
+
+If you change the state directory or relay name, copy the running service’s `--socket` value from **AI Connect** into the client command after `mcp stdio`. Both commands accept `CYBERDATA_SOCKET`. On Windows, a custom endpoint must be a local pipe name such as `\\.\pipe\cyberdata-work`.
 
 **[Hermes Agent](https://hermes-agent.nousresearch.com/docs/user-guide/features/mcp)** — add to the active profile's `config.yaml`:
 
@@ -207,7 +218,7 @@ The example allows names and metadata to reach the active models. With `allow_co
 ## Privacy and safeguards
 
 - Keep the dashboard on `127.0.0.1` on a trusted machine. The web interface checks the operator session and CSRF token for changes. Its local read APIs do not require an MCP bearer token. Never expose the entire dashboard as an MCP gateway.
-- Standard MCP clients use `cyberdata mcp stdio` and a Unix socket with mode `0600`. Local stdio clients running as the owner can search the enabled index. Do not grant that connection to clients you do not trust with those documents.
+- Standard MCP clients use `cyberdata mcp stdio` and the private local transport listed above. Local stdio clients running as the owner can search the enabled index. Do not grant that connection to clients you do not trust with those documents.
 - HTTP MCP is off by default. To use it, configure `http_mcp.enabled`, a nonempty `auth_token` and an explicit `allowed_roots` list. An empty list allows all eligible folders. A separate `operator_token` enables additional model management tools. For off-host use, put only `/mcp` behind authenticated TLS with origin checks. Review the [MCP transport security guidance](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports#streamable-http).
 - The [file policy](../internal/policy/policy.go) skips symlinks and many common credential filenames. Name-based filtering can miss sensitive files. Define exclusions before indexing sensitive hierarchies. Removing an indexed entry cannot recall information already sent to another system.
 - **Model destinations matter.** Summarizers can receive group labels and example filenames. Embedding servers can receive filenames, relative folder context and semantic queries. Additional grants enable sending selected previews to the summarizer and generated summaries to the embedding provider. Review endpoints before activation. The PDF page analysis client requires loopback or private addresses. Ordinary chat and embedding profiles can target remote servers.
@@ -221,6 +232,8 @@ A single Go service owns SQLite, the local dashboard, the watcher and the indexi
 The filename and summary have separate embeddings. The filename input includes limited relative path context. The summary vector exists only when a summary is available and the embedding destination has permission. Hybrid mode combines the two vector signals with keyword matches using rank fusion. Scores indicate similarity, not confidence in an answer. See [the runtime schema](../internal/store/schema.sql), [data dictionary](DATADICTIONARY.md) and [technical notes](TECH.md).
 
 ## Verification
+
+With Python 3, run `python3 scripts/test-service.py ./bin/cyberdata` against a standalone build or `python scripts/test-service.py "$env:LOCALAPPDATA\Programs\CyberData\cyberdata.exe"` in PowerShell. The test uses a disposable index, checks that a second writer cannot start, tests the local agent connection and reads the warranty page from the sample PDF.
 
 ```sh
 CGO_ENABLED=0 go test ./...

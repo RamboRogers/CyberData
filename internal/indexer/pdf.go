@@ -121,11 +121,10 @@ func (e *Engine) currentSource(ctx context.Context, root string, f *store.FileRe
 	if err != nil {
 		return false
 	}
-	fp.Close()
+	defer fp.Close()
 	if info.Size() == 0 {
 		_ = e.Store.DeleteFileRevision(ctx, f.FileID, f.FileRevision)
 		return false
 	}
-	_, _, sig := fileStatMeta(info)
-	return sig == f.StatSignature
+	return matchesSignature(fp, info, f.StatSignature)
 }

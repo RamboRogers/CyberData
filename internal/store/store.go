@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,7 +48,10 @@ func Open(dbPath string) (*Store, error) {
 
 	dsn := dbPath
 	if dbPath != ":memory:" {
-		dsn = fmt.Sprintf("file:%s?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)", dbPath)
+		// SQLite file URIs use forward slashes, including for drive paths.
+		// Escape literal '#' and '%' in user and directory names.
+		path := url.URL{Path: filepath.ToSlash(dbPath)}
+		dsn = "file:" + path.EscapedPath() + "?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)"
 	} else {
 		dsn = "file::memory:?cache=shared&_pragma=foreign_keys(1)"
 	}
@@ -737,16 +741,22 @@ func (s *Store) AddWatchedRoot(ctx context.Context, path, label string, namesOnl
 }
 
 func (s *Store) addRoot(ctx context.Context, rootID, absPath, label, mountID, actor string, namesOnly bool, payload string) (Root, error) {
+	if err := policy.ValidateRootPath(absPath); err != nil {
+		return Root{}, err
+	}
 	canon, err := filepath.EvalSymlinks(absPath)
 	if err != nil {
 		return Root{}, fmt.Errorf("resolve folder: %w", err)
 	}
 	st, err := os.Stat(canon)
-	if err != nil || !st.IsDir() {
+	if err != nil || !st.IsDir() || policy.IsLinkOrPlaceholder(st) {
 		return Root{}, fmt.Errorf("not a readable directory: %s", canon)
 	}
 	if mountID == "" {
-		mountID = policy.MountIdentity(st)
+		mountID, err = policy.MountIdentity(canon, st)
+		if err != nil {
+			return Root{}, fmt.Errorf("identify volume: %w", err)
+		}
 	}
 	if rootID == "" {
 		rootID = NewID("r_")
@@ -1293,6 +1303,32 @@ type UpsertFileResult struct {
 	Changed      bool
 }
 
+// After a case-only rename both spellings may still resolve. Check the
+// actual directory entry before merging rows with matching file IDs, since
+// two differently cased hard links can also share an ID.
+func caseRename(oldPath, newPath string) (moved, stale bool) {
+	if oldPath == newPath || !strings.EqualFold(oldPath, newPath) {
+		return false, false
+	}
+	for filepath.Dir(oldPath) != filepath.Dir(newPath) {
+		if filepath.Dir(oldPath) == oldPath || filepath.Dir(newPath) == newPath {
+			return false, false
+		}
+		oldPath, newPath = filepath.Dir(oldPath), filepath.Dir(newPath)
+	}
+	entries, err := os.ReadDir(filepath.Dir(oldPath))
+	if err != nil {
+		return false, false
+	}
+	oldName, newName := filepath.Base(oldPath), filepath.Base(newPath)
+	var oldFound, newFound bool
+	for _, entry := range entries {
+		oldFound = oldFound || entry.Name() == oldName
+		newFound = newFound || entry.Name() == newName
+	}
+	return newFound && !oldFound, oldFound && !newFound
+}
+
 func (s *Store) UpsertFileInventory(ctx context.Context, rec FileRecord, scanID *int64) (UpsertFileResult, error) {
 	if rec.SizeBytes == 0 {
 		_, err := s.DeleteFileByRelPath(ctx, rec.RootID, rec.RelativePath)
@@ -1327,6 +1363,14 @@ func (s *Store) UpsertFileInventory(ctx context.Context, rec FileRecord, scanID 
 		if err == nil {
 			_, statErr := os.Lstat(oldPath)
 			renamed = os.IsNotExist(statErr)
+			if statErr == nil {
+				var stale bool
+				renamed, stale = caseRename(oldPath, rec.AbsolutePath)
+				if stale {
+					// A late notification still used the former spelling.
+					return UpsertFileResult{FileRowID: existingRowID, FileID: existingFileID, FileRevision: existingRev}, nil
+				}
+			}
 			if !renamed {
 				err = sql.ErrNoRows
 			}

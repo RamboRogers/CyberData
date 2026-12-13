@@ -4,12 +4,12 @@ CyberData is licensed under the [Apache License, Version 2.0](LICENSE). See [NOT
 
 ## Go components
 
-[Go notices and license texts](licenses/GO-NOTICES.txt) cover the Go runtime and nonstandard modules linked by the CGO-disabled service on macOS arm64, Linux amd64 and Linux arm64. The section headings identify the versions. They include the license and patent grants for the Go packages, the MCP SDK’s MIT/Apache transition notice, wazero’s NOTICE, YAML’s NOTICE and the third-party material distributed by modernc.
+[Go notices and license texts](licenses/GO-NOTICES.txt) cover the Go runtime and nonstandard modules linked by the CGO-disabled service on macOS arm64 and on Linux and Windows amd64/arm64. The section headings identify the versions. They include the license and patent grants for the Go packages, the MCP SDK’s MIT/Apache transition notice, wazero’s NOTICE, YAML’s NOTICE and the third-party material distributed by modernc.
 
 | Component | Terms |
 | --- | --- |
 | Go, golang.org/x packages, fsnotify, google/uuid, bigfft, uritemplate, modernc.org packages | BSD-style licenses, with separate component notices for translated libraries and public-domain SQLite |
-| go-humanize, jsonschema-go, go-pdfium, go-isatty, go-strftime, Segment packages | MIT |
+| go-humanize, jsonschema-go, go-pdfium, go-isatty, go-strftime, go-winio, Segment packages | MIT |
 | Model Context Protocol Go SDK, yaml.v3 | MIT and Apache-2.0, by component |
 | go-commons-pool/v2, wazero | Apache-2.0 |
 

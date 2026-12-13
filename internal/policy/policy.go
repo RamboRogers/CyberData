@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 	"unicode"
 )
 
@@ -24,15 +23,6 @@ var (
 	ErrPlaceholderFile = errors.New("dataless cloud placeholder")
 	ErrSubtreeExcluded = errors.New("path is excluded by folder rule")
 )
-
-// MountIdentity prevents an unmounted share's empty mount point from
-// being mistaken for the user's original folder.
-func MountIdentity(info os.FileInfo) string {
-	if st, ok := info.Sys().(*syscall.Stat_t); ok {
-		return fmt.Sprintf("dev:%d", st.Dev)
-	}
-	return ""
-}
 
 // ValidateRelativeSubfolder validates a literal portable relative subfolder path
 // matching the SQL CHECK constraint in DATADICTIONARY.md.
@@ -49,9 +39,17 @@ func ValidateRelativeSubfolder(rel string) error {
 	if strings.Contains(rel, "\\") || strings.ContainsRune(rel, 0) {
 		return fmt.Errorf("%w: invalid character", ErrInvalidRelPath)
 	}
+	// IsLocal also rejects Windows drive-relative paths, device names and
+	// alternate data streams. Trailing spaces and periods can alias other names.
+	if !filepath.IsLocal(rel) {
+		return fmt.Errorf("%w: non-local path", ErrInvalidRelPath)
+	}
 	for _, seg := range strings.Split(rel, "/") {
 		if seg == "" || seg == "." || seg == ".." {
 			return fmt.Errorf("%w: dot or empty segment", ErrInvalidRelPath)
+		}
+		if runtime.GOOS == "windows" && strings.TrimRight(seg, ". ") != seg {
+			return fmt.Errorf("%w: ambiguous Windows path", ErrInvalidRelPath)
 		}
 	}
 	return nil
@@ -117,9 +115,30 @@ func IsNamesOnlyOverridden(relPath string, overrides []string) bool {
 	return false
 }
 
+// SkipDirectory also checks Windows reparse and offline attributes that
+// do not always appear in DirEntry.Type. Unix walks need no extra stats.
+func SkipDirectory(d os.DirEntry) bool {
+	if runtime.GOOS == "windows" {
+		info, err := d.Info()
+		return err != nil || IsLinkOrPlaceholder(info)
+	}
+	return d.Type()&os.ModeSymlink != 0
+}
+
 // SkipDirName returns true for standard system/internal directories that should never be walked.
 func SkipDirName(name string) bool {
 	lower := strings.ToLower(name)
+	if runtime.GOOS == "windows" {
+		// A profile scan should not consume private app caches or its own
+		// live SQLite index under LocalAppData.
+		switch lower {
+		case "appdata", "$recycle.bin", "system volume information":
+			return true
+		}
+		if ValidateRelativeSubfolder(name) != nil {
+			return true
+		}
+	}
 	switch lower {
 	case ".git", ".hg", ".svn", ".trash", ".trashes", ".spotlight-v100", ".fseventsd",
 		".stfolder", ".cyberdata", "node_modules", "__pycache__", ".venv", ".ssh", ".gnupg", ".aws":
@@ -131,6 +150,9 @@ func SkipDirName(name string) bool {
 // CheckFileSafety returns a typed error if a file must be skipped by default privacy
 // or placeholder safeguards (secrets, keychains, .icloud placeholders, OS junk).
 func CheckFileSafety(filename string, relPath string) error {
+	if runtime.GOOS == "windows" && ValidateRelativeSubfolder(filename) != nil {
+		return ErrInvalidRelPath
+	}
 	lower := strings.ToLower(filename)
 
 	// OS metadata & cloud placeholders
@@ -172,20 +194,35 @@ func CheckFileSafety(filename string, relPath string) error {
 	return nil
 }
 
+// StatRoot rechecks approved paths before a scan, watch or read. A parent
+// may have been replaced by a Windows junction after registration.
+func StatRoot(path string) (os.FileInfo, error) {
+	if err := ValidateRootPath(path); err != nil {
+		return nil, err
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if IsLinkOrPlaceholder(info) || !info.IsDir() {
+		return nil, ErrPathOutsideRoot
+	}
+	return info, nil
+}
+
 // SafeOpenFile opens a regular file strictly contained inside rootAbs, rejecting symlinks
 // along the relative path and verifying the opened descriptor is a regular file.
 func SafeOpenFile(rootAbs string, relPath string) (*os.File, fs.FileInfo, error) {
-	relPath = NormalizeRel(relPath)
+	relPath = filepath.ToSlash(relPath)
 	if err := ValidateRelativeSubfolder(relPath); err != nil {
 		return nil, nil, err
 	}
-	rootClean, err := filepath.EvalSymlinks(rootAbs)
-	if err != nil {
+	if _, err := StatRoot(rootAbs); err != nil {
 		return nil, nil, fmt.Errorf("verify root: %w", err)
 	}
 
 	// Walk every component via Lstat to ensure no symlink traversal.
-	cur := rootClean
+	cur := rootAbs
 	parts := strings.Split(relPath, "/")
 	for i, part := range parts {
 		cur = filepath.Join(cur, part)
@@ -193,7 +230,7 @@ func SafeOpenFile(rootAbs string, relPath string) (*os.File, fs.FileInfo, error)
 		if err != nil {
 			return nil, nil, err
 		}
-		if linfo.Mode()&os.ModeSymlink != 0 {
+		if IsLinkOrPlaceholder(linfo) {
 			return nil, nil, ErrSymlinkDenied
 		}
 		if i == len(parts)-1 && !linfo.Mode().IsRegular() {
@@ -204,15 +241,7 @@ func SafeOpenFile(rootAbs string, relPath string) (*os.File, fs.FileInfo, error)
 		}
 	}
 
-	// Double-check containment after clean resolution
-	cleanTarget := filepath.Clean(cur)
-	relCheck, err := filepath.Rel(rootClean, cleanTarget)
-	if err != nil || strings.HasPrefix(relCheck, "..") || filepath.IsAbs(relCheck) {
-		return nil, nil, ErrPathOutsideRoot
-	}
-
-	// A FIFO substituted after the lstat must not block waiting for a writer.
-	f, err := os.OpenFile(cleanTarget, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	f, err := openSource(rootAbs, relPath)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -221,7 +250,7 @@ func SafeOpenFile(rootAbs string, relPath string) (*os.File, fs.FileInfo, error)
 		f.Close()
 		return nil, nil, err
 	}
-	if !st.Mode().IsRegular() {
+	if IsLinkOrPlaceholder(st) || !st.Mode().IsRegular() {
 		f.Close()
 		return nil, nil, ErrNotRegularFile
 	}
@@ -241,7 +270,9 @@ func PathsOverlap(a, b string) bool {
 		return true
 	}
 	sep := string(filepath.Separator)
-	return strings.HasPrefix(ca, cb+sep) || strings.HasPrefix(cb, ca+sep)
+	// Volume roots such as C:\ and / already end in a separator.
+	return strings.HasPrefix(ca, strings.TrimSuffix(cb, sep)+sep) ||
+		strings.HasPrefix(cb, strings.TrimSuffix(ca, sep)+sep)
 }
 
 // DetectFileFamily classifies a file into the DATADICTIONARY.md allowlisted file_family enum.

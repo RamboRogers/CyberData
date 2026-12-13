@@ -1,6 +1,8 @@
 // Copyright 2026 Matthew Rogers
 // SPDX-License-Identifier: Apache-2.0
 
+//go:build !windows
+
 package ipc
 
 import (

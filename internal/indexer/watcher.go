@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	"github.com/RamboRogers/cyberdata/internal/policy"
@@ -97,6 +98,35 @@ func (e *Engine) watchLoop(ctx context.Context) {
 	}
 }
 
+// The Windows backend handles Add and Remove on the same thread that
+// delivers events and errors. Keep draining both channels while the watch
+// list changes, then resolve queued paths against the new registrations.
+func waitForWatches(w *fsnotify.Watcher, ready <-chan map[string]string) (map[string]string, []fsnotify.Event, bool) {
+	events, errs := w.Events, w.Errors
+	var pending []fsnotify.Event
+	var lost bool
+	for {
+		select {
+		case dirs := <-ready:
+			return dirs, pending, lost
+		case ev, ok := <-events:
+			if !ok {
+				events = nil
+			} else if len(pending) < maxWatchPaths {
+				pending = append(pending, ev)
+			} else {
+				lost = true
+			}
+		case _, ok := <-errs:
+			if !ok {
+				errs = nil
+			} else {
+				lost = true
+			}
+		}
+	}
+}
+
 func (e *Engine) watchEvents(ctx context.Context, w *fsnotify.Watcher) {
 	var dirs map[string]string
 	batch := make(watchBatch)
@@ -115,38 +145,57 @@ func (e *Engine) watchEvents(ctx context.Context, w *fsnotify.Watcher) {
 		}
 	}
 
+	record := func(ev fsnotify.Event) {
+		rootID := dirs[ev.Name]
+		if rootID == "" {
+			rootID = dirs[filepath.Dir(ev.Name)]
+		} else if ev.Op&(fsnotify.Create|fsnotify.Remove|fsnotify.Rename) == 0 {
+			// A directory write can accompany a child event. Walking the
+			// parent would turn an ordinary save into a subtree scan.
+			return
+		}
+		if rootID == "" {
+			return
+		}
+		if !batch.add(watchPath{rootID, ev.Name}, time.Now()) {
+			lost(rootID)
+		}
+		if flush == nil {
+			flush = time.After(watchQuietPeriod)
+		}
+	}
+
 	e.ReloadWatches()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-e.watchReload:
-			dirs = e.refreshWatches(ctx, w, maxDirectoryWatches)
+			var pending []fsnotify.Event
+			var overflow bool
+			if runtime.GOOS == "windows" {
+				ready := make(chan map[string]string)
+				go func() { ready <- e.refreshWatches(ctx, w, maxDirectoryWatches) }()
+				dirs, pending, overflow = waitForWatches(w, ready)
+			} else {
+				dirs = e.refreshWatches(ctx, w, maxDirectoryWatches)
+			}
 			if len(dirs) == 0 {
 				clear(batch)
 				flush, recovery = nil, nil
+				continue
+			}
+			if overflow {
+				lost("")
+			}
+			for _, ev := range pending {
+				record(ev)
 			}
 		case ev, ok := <-w.Events:
 			if !ok {
 				return
 			}
-			rootID := dirs[ev.Name]
-			if rootID == "" {
-				rootID = dirs[filepath.Dir(ev.Name)]
-			} else if ev.Op&(fsnotify.Create|fsnotify.Remove|fsnotify.Rename) == 0 {
-				// A directory write can accompany a child event. Walking the
-				// parent would turn an ordinary save into a subtree scan.
-				continue
-			}
-			if rootID == "" {
-				continue
-			}
-			if !batch.add(watchPath{rootID, ev.Name}, time.Now()) {
-				lost(rootID)
-			}
-			if flush == nil {
-				flush = time.After(watchQuietPeriod)
-			}
+			record(ev)
 		case <-flush:
 			flush = nil
 			for id, paths := range batch.ready(time.Now()) {
@@ -190,8 +239,12 @@ func (e *Engine) refreshWatches(ctx context.Context, w *fsnotify.Watcher, limit 
 			continue
 		}
 		if r.MountIdentity != "" {
-			info, err := os.Lstat(r.AbsolutePath)
-			if err != nil || !info.IsDir() || policy.MountIdentity(info) != r.MountIdentity {
+			info, err := policy.StatRoot(r.AbsolutePath)
+			if err != nil {
+				status[r.RootID] = WatchStatus{State: "unavailable"}
+				continue
+			}
+			if id, err := policy.MountIdentity(r.AbsolutePath, info); err != nil || id != r.MountIdentity {
 				status[r.RootID] = WatchStatus{State: "unavailable"}
 				continue
 			}
@@ -210,8 +263,11 @@ func (e *Engine) refreshWatches(ctx context.Context, w *fsnotify.Watcher, limit 
 				s.State = "partial"
 				return nil
 			}
-			if !d.IsDir() || d.Type()&os.ModeSymlink != 0 {
+			if !d.IsDir() {
 				return nil
+			}
+			if policy.SkipDirectory(d) {
+				return filepath.SkipDir
 			}
 			if path != r.AbsolutePath {
 				rel, err := filepath.Rel(r.AbsolutePath, path)
@@ -239,7 +295,7 @@ func (e *Engine) refreshWatches(ctx context.Context, w *fsnotify.Watcher, limit 
 		}
 		// The directory may have been replaced during enumeration. Never
 		// hand a replacement symlink to a backend that follows links.
-		if info, err := os.Lstat(path.name); err != nil || !info.IsDir() {
+		if info, err := os.Lstat(path.name); err != nil || !info.IsDir() || policy.IsLinkOrPlaceholder(info) {
 			continue
 		}
 		if err := w.Add(path.name); err == nil {

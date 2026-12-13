@@ -61,8 +61,8 @@ func usage() {
 	fmt.Fprintf(os.Stderr, `CyberData %s — local vector-first document search & MCP bridge
 
 Usage:
-  cyberdata serve [--config /path/to/cyberdata.yaml] [--listen 127.0.0.1:8766] [--state-dir /path]
-  cyberdata mcp stdio [--socket /path/to/cyberdata.sock]
+  cyberdata serve [--config FILE] [--listen 127.0.0.1:8766] [--state-dir DIR] [--socket ENDPOINT]
+  cyberdata mcp stdio [--socket ENDPOINT]
   cyberdata version
 `, version.Current)
 }
@@ -72,7 +72,7 @@ func runServe(args []string) error {
 	cfgPath := fs.String("config", "", "Path to bootstrap cyberdata.yaml")
 	listenOverride := fs.String("listen", "", "HTTP listen address override")
 	stateOverride := fs.String("state-dir", "", "State directory override")
-	socketOverride := fs.String("socket", "", "Unix socket path override")
+	socketOverride := fs.String("socket", "", "Local Unix socket or Windows named pipe override")
 	exitOnStdinClose := fs.Bool("exit-on-stdin-close", false, "Shut down when a supervising process closes stdin")
 	_ = fs.Parse(args)
 
@@ -86,7 +86,7 @@ func runServe(args []string) error {
 	if *stateOverride != "" {
 		cfg.StateDir = config.ExpandHome(*stateOverride)
 		if cfg.SocketPath == config.DefaultSocketPath() && os.Getenv("CYBERDATA_SOCKET") == "" {
-			cfg.SocketPath = filepath.Join(cfg.StateDir, "cyberdata.sock")
+			cfg.SocketPath = config.SocketPathForStateDir(cfg.StateDir)
 		}
 	}
 	if *socketOverride != "" {
@@ -97,16 +97,15 @@ func runServe(args []string) error {
 		return fmt.Errorf("create state dir: %w", err)
 	}
 
-	// Acquire single-daemon flock on state directory
+	// Hold the exclusive lock until the database has closed.
 	lockFile, err := os.OpenFile(filepath.Join(cfg.StateDir, "daemon.lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return fmt.Errorf("open lock file: %w", err)
 	}
 	defer lockFile.Close()
-	if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		return fmt.Errorf("another cyberdata daemon is already running for %s", cfg.StateDir)
+	if err := lockDaemon(lockFile); err != nil {
+		return fmt.Errorf("cannot lock %s (another cyberdata daemon may be running): %w", cfg.StateDir, err)
 	}
-	defer syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
 
 	// Reserve the dashboard address before migrating or starting any work.
 	listener, err := net.Listen("tcp", cfg.Listen)
@@ -141,10 +140,10 @@ func runServe(args []string) error {
 		return fmt.Errorf("bootstrap config: %w", err)
 	}
 
-	// Start owner-only Unix socket IPC for `cyberdata mcp stdio`
+	// Start the private local relay for `cyberdata mcp stdio`.
 	ipcSrv := ipc.NewServer(svc, cfg.SocketPath)
 	if err := ipcSrv.Start(ctx); err != nil {
-		return fmt.Errorf("start ipc socket: %w", err)
+		return fmt.Errorf("start local relay: %w", err)
 	}
 
 	// Start indexer (watcher, cleanup, scheduler, dual-vector worker pool)
@@ -190,10 +189,10 @@ func runServe(args []string) error {
 
 func runMCP(args []string) error {
 	if len(args) < 1 || args[0] != "stdio" {
-		return fmt.Errorf("usage: cyberdata mcp stdio [--socket /path/to/cyberdata.sock]")
+		return fmt.Errorf("usage: cyberdata mcp stdio [--socket ENDPOINT]")
 	}
 	fs := flag.NewFlagSet("mcp stdio", flag.ExitOnError)
-	sock := fs.String("socket", config.DefaultSocketPath(), "Running daemon Unix socket path")
+	sock := fs.String("socket", config.DefaultSocketPath(), "Running daemon's Unix socket or Windows named pipe")
 	_ = fs.Parse(args[1:])
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

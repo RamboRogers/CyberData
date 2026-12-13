@@ -1164,14 +1164,16 @@ function renderConnectView(refresh = false) {
   }
   const bin = st.binary_path,
     sock = st.socket_path;
-  const shellQuote = (value) => "'" + value.replaceAll("'", "'\\''") + "'";
+  const windows = st.platform === 'windows';
+  const shellQuote = (value) => "'" + value.replaceAll("'", windows ? "''" : "'\\''") + "'";
   $('connect-binary-path').textContent = bin;
   $('connect-socket-path').textContent = sock;
   $('connect-http-status').textContent = st?.http_mcp_enabled
     ? `Enabled at http://${st.listen_addr}/mcp`
     : 'Disabled (local stdio default)';
 
-  $('mcp-format').textContent = { hermes: 'YAML', codex: 'Terminal', 'claude-code': 'Terminal', 'claude-desktop': 'JSON' }[
+  const terminal = windows ? 'PowerShell' : 'Terminal';
+  $('mcp-format').textContent = { hermes: 'YAML', codex: terminal, 'claude-code': terminal, 'claude-desktop': 'JSON' }[
     state.activeMCPClient
   ];
   const noteEl = $('mcp-client-note');

@@ -4,4 +4,4 @@
 // Package version identifies the CyberData release shared by the CLI and agents.
 package version
 
-const Current = "0.1.0"
+const Current = "0.1.1"

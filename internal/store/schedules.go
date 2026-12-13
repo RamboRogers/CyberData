@@ -39,8 +39,8 @@ func (sc Schedule) nextAfter(now time.Time) (int64, error) {
 		return 0, errors.New("choose a valid time in HH:MM format")
 	}
 	loc, err := time.LoadLocation(sc.Timezone)
-	if err != nil || sc.Timezone == "" || sc.Timezone == "Local" {
-		return 0, errors.New("choose a valid IANA time zone, such as America/New_York or UTC")
+	if err != nil || sc.Timezone == "" {
+		return 0, errors.New("choose Local or a valid IANA time zone, such as America/New_York or UTC")
 	}
 	y, m, d := now.In(loc).Date()
 	wall := time.Date(y, m, d, clock.Hour(), clock.Minute(), 0, 0, time.UTC)
@@ -87,7 +87,7 @@ func (s *Store) InitSchedules() error {
 	} else {
 		at = "03:00"
 	}
-	if _, err := time.LoadLocation(zone); err != nil || zone == "" || zone == "Local" {
+	if _, err := time.LoadLocation(zone); err != nil || zone == "" {
 		zone = "UTC"
 	}
 	sc := dailySchedule(at, zone)

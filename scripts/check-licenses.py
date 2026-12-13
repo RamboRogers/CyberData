@@ -59,7 +59,8 @@ def generate():
     modules = set()
     template = "{{if and .Module (not .Module.Main)}}{{.Module.Path}}|{{.Module.Version}}|{{.Module.Dir}}{{end}}"
     for system, arch, tags in (("darwin", "arm64", "cyberdata_nojit"), ("darwin", "arm64", ""),
-                              ("linux", "amd64", ""), ("linux", "arm64", "")):
+                              ("linux", "amd64", ""), ("linux", "arm64", ""),
+                              ("windows", "amd64", ""), ("windows", "arm64", "")):
         lines = go("list", "-mod=readonly", "-tags=" + tags, "-deps", "-f", template, "./cmd/cyberdata",
                    CGO_ENABLED="0", GOOS=system, GOARCH=arch)
         modules.update(line for line in lines.splitlines() if line)
@@ -84,7 +85,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--write", action="store_true", help="Write notices after reviewing any changes.")
     args = parser.parse_args()
-    assets = {str(f.relative_to(ROOT)) for f in (ROOT / "internal/web/assets/fonts").glob("*.woff2")}
+    assets = {f.relative_to(ROOT).as_posix() for f in (ROOT / "internal/web/assets/fonts").glob("*.woff2")}
     if assets != {f for f in REVIEWED_FILES if f.endswith(".woff2")}:
         raise SystemExit("The font set changed. Review attribution and OFL terms.")
     for name, digest in REVIEWED_FILES.items():
@@ -95,4 +96,4 @@ if __name__ == "__main__":
         GO_NOTICES.write_bytes(notices)
     if GO_NOTICES.read_bytes() != notices:
         raise SystemExit("Go notices changed. Review licenses and run with --write.")
-    print("Apache-2.0, NOTICE, fonts, PDFium and Go notices verified for macOS arm64 and Linux amd64/arm64.")
+    print("Apache-2.0, NOTICE, fonts, PDFium and Go notices verified for macOS arm64 and Linux/Windows amd64/arm64.")

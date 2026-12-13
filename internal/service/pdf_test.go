@@ -5,14 +5,16 @@ package service
 
 import (
 	"errors"
-	"github.com/RamboRogers/cyberdata/internal/store"
+	"path/filepath"
 	"testing"
+
+	"github.com/RamboRogers/cyberdata/internal/store"
 )
 
 func TestPagePermissionIsPinnedToFolderProfileAndRevision(t *testing.T) {
 	s, dir := newServiceFixture(t)
 	ctx := t.Context()
-	f, err := s.Store.UpsertFileInventory(ctx, store.FileRecord{SizeBytes: 100, RootID: "r", Filename: "scan.pdf", RelativePath: "scan.pdf", AbsolutePath: dir + "/scan.pdf", FileFamily: "pdf", StatSignature: "1"}, nil)
+	f, err := s.Store.UpsertFileInventory(ctx, store.FileRecord{SizeBytes: 100, RootID: "r", Filename: "scan.pdf", RelativePath: "scan.pdf", AbsolutePath: filepath.Join(dir, "scan.pdf"), FileFamily: "pdf", StatSignature: "1"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
