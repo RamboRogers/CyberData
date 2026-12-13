@@ -6,9 +6,11 @@ Ask Hermes what you paid for a roof replacement. It can find the paid invoice, c
 
 CyberData builds one local index on macOS, Linux or Windows. Connect Hermes Agent, Codex, Claude Code or Claude Desktop and reuse the same index across conversations. You can run search, embeddings and summaries on your own machine.
 
-**[Download CyberData 0.1.0 for Mac](https://github.com/RamboRogers/CyberData/releases/download/v0.1.0/CyberData-0.1.0-macOS-arm64.dmg)** · Apple silicon · macOS 13 or later
+**[Download CyberData 0.1.0 for Mac](https://github.com/RamboRogers/CyberData/releases/download/v0.1.0/CyberData-0.1.0-macOS-arm64.dmg)** · Apple silicon · macOS 13 or later · [DMG checksum](https://github.com/RamboRogers/CyberData/releases/download/v0.1.0/CyberData-0.1.0-macOS-arm64.dmg.sha256) · [Mac release notes](https://github.com/RamboRogers/CyberData/releases/tag/v0.1.0)
 
-[Mac release notes](https://github.com/RamboRogers/CyberData/releases/tag/v0.1.0) · [DMG checksum](https://github.com/RamboRogers/CyberData/releases/download/v0.1.0/CyberData-0.1.0-macOS-arm64.dmg.sha256) · [Omarchy one-liner](#omarchy) · [Linux](#linux) · [Windows](#windows) · [Build from source](#install)
+**[CyberData 0.1.1 for Linux and Windows](https://github.com/RamboRogers/CyberData/releases/tag/v0.1.1)** · [Linux x64](https://github.com/RamboRogers/CyberData/releases/download/v0.1.1/CyberData-linux-amd64.tar.gz) · [Linux ARM64](https://github.com/RamboRogers/CyberData/releases/download/v0.1.1/CyberData-linux-arm64.tar.gz) · [Windows x64](https://github.com/RamboRogers/CyberData/releases/download/v0.1.1/CyberData-windows-amd64.zip) · [Windows ARM64](https://github.com/RamboRogers/CyberData/releases/download/v0.1.1/CyberData-windows-arm64.zip) · [SHA-256](https://github.com/RamboRogers/CyberData/releases/download/v0.1.1/SHA256SUMS)
+
+[Omarchy one-liner](#omarchy) · [Linux](#linux) · [Windows](#windows) · [Build from source](#install)
 
 Built by **Matthew Rogers** · [@matthewrogers on X](https://x.com/matthewrogers) · [RamboRogers on GitHub](https://github.com/RamboRogers)
 
@@ -36,24 +38,28 @@ The useful detail is on the **first page CyberData didn’t preview**. The index
 
 ## Install
 
-The standalone service includes the browser dashboard, PDF reader and local MCP relay. Run it as your regular user. Once it starts, open [CyberData](http://127.0.0.1:8766/#folders) and leave the terminal open. **Ctrl+C** stops the service and keeps your index.
+The Linux and Windows archives include the standalone service, browser dashboard, PDF reader, local MCP relay and sample invoice. They are unsigned. Verify your download against [SHA256SUMS](https://github.com/RamboRogers/CyberData/releases/download/v0.1.1/SHA256SUMS) before extracting it.
+
+Run the service as your regular user. Once it starts, open [CyberData](http://127.0.0.1:8766/#folders) and leave the terminal open. **Ctrl+C** stops the service and keeps your index.
 
 ### Omarchy
 
-This one line uses [Omarchy’s package manager](https://learn.omacom.io/2/the-omarchy-manual/66/other-packages) to install Go, builds CyberData from `main` into `~/.local/bin` and starts it.
+This one line uses [Omarchy’s package manager](https://learn.omacom.io/2/the-omarchy-manual/66/other-packages) to install Go, builds CyberData 0.1.1 into `~/.local/bin` and starts it.
 
 ```sh
-omarchy pkg add go && CGO_ENABLED=0 GOBIN="$HOME/.local/bin" go install -trimpath github.com/RamboRogers/cyberdata/cmd/cyberdata@main && "$HOME/.local/bin/cyberdata" serve
+omarchy pkg add go && CGO_ENABLED=0 GOBIN="$HOME/.local/bin" go install -trimpath github.com/RamboRogers/cyberdata/cmd/cyberdata@v0.1.1 && "$HOME/.local/bin/cyberdata" serve
 ```
 
 To start it again, run `~/.local/bin/cyberdata serve`.
 
 ### Linux
 
-On x86-64 or ARM64, install [Go 1.27.5 or newer](https://go.dev/doc/install) and run these commands. The first builds the current `main` branch for your machine. No clone or system service is required.
+Download the [x64](https://github.com/RamboRogers/CyberData/releases/download/v0.1.1/CyberData-linux-amd64.tar.gz) or [ARM64](https://github.com/RamboRogers/CyberData/releases/download/v0.1.1/CyberData-linux-arm64.tar.gz) tarball. Extract it to a permanent location, open a terminal in the extracted folder and run `./cyberdata serve`.
+
+To build from source, install [Go 1.27.5 or newer](https://go.dev/doc/install) and run these commands.
 
 ```sh
-CGO_ENABLED=0 GOBIN="$HOME/.local/bin" go install -trimpath github.com/RamboRogers/cyberdata/cmd/cyberdata@main
+CGO_ENABLED=0 GOBIN="$HOME/.local/bin" go install -trimpath github.com/RamboRogers/cyberdata/cmd/cyberdata@v0.1.1
 "$HOME/.local/bin/cyberdata" serve
 ```
 
@@ -61,7 +67,9 @@ For a local checkout, run `CGO_ENABLED=0 GOBIN="$HOME/.local/bin" go install -tr
 
 ### Windows
 
-On x64 or ARM64, install [Go 1.27.5 or newer](https://go.dev/doc/install) for Windows. [Download the source ZIP](https://github.com/RamboRogers/CyberData/archive/refs/heads/main.zip), extract it, then open PowerShell in the folder containing `go.mod`. Build and start the native executable.
+Download the [x64](https://github.com/RamboRogers/CyberData/releases/download/v0.1.1/CyberData-windows-amd64.zip) or [ARM64](https://github.com/RamboRogers/CyberData/releases/download/v0.1.1/CyberData-windows-arm64.zip) ZIP. Extract it to a permanent location, open PowerShell in the folder containing `cyberdata.exe` and run `.\cyberdata.exe serve`.
+
+To build from source, install [Go 1.27.5 or newer](https://go.dev/doc/install) for Windows. [Download the source ZIP](https://github.com/RamboRogers/CyberData/archive/refs/tags/v0.1.1.zip), extract it and open PowerShell in the folder containing `go.mod`.
 
 ```powershell
 $env:CGO_ENABLED = '0'
@@ -69,7 +77,7 @@ go build -trimpath -o "$env:LOCALAPPDATA\Programs\CyberData\cyberdata.exe" ./cmd
 if ($LASTEXITCODE -eq 0) { & "$env:LOCALAPPDATA\Programs\CyberData\cyberdata.exe" serve }
 ```
 
-To restart, run `& "$env:LOCALAPPDATA\Programs\CyberData\cyberdata.exe" serve`. The index lives in `%LOCALAPPDATA%\CyberData`. Choose a local drive folder such as `C:\Users\you\Documents\Invoices`. CyberData skips junctions and cloud placeholders and does not accept network shares or mapped network drives on Windows.
+To restart the source build, run `& "$env:LOCALAPPDATA\Programs\CyberData\cyberdata.exe" serve`. The index lives in `%LOCALAPPDATA%\CyberData`. Choose a local drive folder such as `C:\Users\you\Documents\Invoices`. CyberData skips junctions and cloud placeholders and does not accept network shares or mapped network drives on Windows.
 
 ### macOS
 
@@ -84,7 +92,7 @@ Prefer a Mac menu bar app? With Xcode Command Line Tools installed, run `./macos
 
 ## Try it with one folder
 
-1. Save [Roof Replacement 2024.pdf](https://raw.githubusercontent.com/RamboRogers/CyberData/main/docs/demo/Roof%20Replacement%202024.pdf) in an empty folder, or use [`docs/demo`](docs/demo) from a checkout. Open the [local dashboard](http://127.0.0.1:8766/#folders) and add **only that folder**.
+1. Save [Roof Replacement 2024.pdf](https://raw.githubusercontent.com/RamboRogers/CyberData/main/docs/demo/Roof%20Replacement%202024.pdf) in an empty folder, or use [`docs/demo`](docs/demo) from an extracted archive or checkout. Open the [local dashboard](http://127.0.0.1:8766/#folders) and add **only that folder**.
 2. In **Search**, choose **Keyword** and search for `roof replacement`. Open the PDF and check the payment on page 1.
 3. Choose **Find in File**, search for `Warranty desk` and open the hit on **page 4**. Select **View page** to compare the number and expiration date against the original.
 
