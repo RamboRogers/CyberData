@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"net/http"
 	"os/exec"
 	"time"
@@ -46,12 +45,7 @@ func (s *Server) registerAgentRoutes(mux *http.ServeMux) {
 
 func (s *Server) agentSetup(w http.ResponseWriter, r *http.Request) {
 	// A remotely reachable dashboard must never install into the daemon user's home.
-	peer, _, _ := net.SplitHostPort(r.RemoteAddr)
-	host, _, err := net.SplitHostPort(r.Host)
-	if err != nil {
-		host = r.Host
-	}
-	if !net.ParseIP(peer).IsLoopback() || (host != "localhost" && !net.ParseIP(host).IsLoopback()) {
+	if !localDashboard(r) {
 		writeErr(w, http.StatusForbidden, errors.New("open AI Connect on the CyberData host for local installation"))
 		return
 	}

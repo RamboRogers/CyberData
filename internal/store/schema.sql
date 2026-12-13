@@ -182,6 +182,25 @@ CREATE TABLE IF NOT EXISTS settings (
     embedding_target_profile_rowid INTEGER REFERENCES model_profiles
 ) STRICT;
 
+-- Existing installs keep their primary selections in settings. Saved profiles
+-- are never implicitly enrolled as fallbacks.
+CREATE TABLE IF NOT EXISTS model_fallbacks (
+    role TEXT NOT NULL CHECK (role IN ('summarizer', 'embeddings')),
+    priority INTEGER NOT NULL CHECK (priority > 0),
+    profile_rowid INTEGER NOT NULL UNIQUE REFERENCES model_profiles,
+    PRIMARY KEY (role, priority)
+) STRICT;
+
+CREATE VIEW IF NOT EXISTS model_routes AS
+    SELECT p.role, p.profile_rowid, 0 AS priority
+    FROM settings s JOIN model_profiles p
+        ON p.profile_rowid IN (s.summarizer_profile_rowid, s.embedding_target_profile_rowid)
+    WHERE p.approved
+    UNION ALL
+    SELECT f.role, f.profile_rowid, f.priority
+    FROM model_fallbacks f JOIN model_profiles p USING (role, profile_rowid)
+    WHERE p.approved;
+
 CREATE TABLE IF NOT EXISTS summaries (
     file_rowid INTEGER PRIMARY KEY,
     file_revision INTEGER NOT NULL,
@@ -210,6 +229,15 @@ CREATE TABLE IF NOT EXISTS embedding_generations (
     UNIQUE (generation_id, dimensions)
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS one_serving_generation ON embedding_generations(state) WHERE state = 'serving';
+
+-- Each selected embedding provider maintains its own compatible index.
+CREATE VIEW IF NOT EXISTS embedding_targets AS
+    SELECT m.profile_rowid, m.priority, (
+        SELECT e.generation_id FROM embedding_generations e
+        WHERE e.profile_rowid = m.profile_rowid AND e.state IN ('serving','building','retained')
+        ORDER BY (e.state = 'serving') DESC, e.generation_id DESC LIMIT 1
+    ) AS generation_id
+    FROM model_routes m WHERE m.role = 'embeddings';
 
 CREATE TABLE IF NOT EXISTS filename_vectors (
     file_rowid INTEGER NOT NULL,
@@ -272,6 +300,33 @@ CREATE INDEX IF NOT EXISTS index_jobs_runnable ON index_jobs(state, run_after, j
 CREATE INDEX IF NOT EXISTS index_jobs_priority ON index_jobs(
     kind, attempts, (substr(pipeline_key, 1, 15) = 'label_selected:') DESC, job_id
 ) WHERE state = 'queued';
+
+-- Only queued or leased jobs need per-destination retry history. A zero
+-- retry_at permanently skips that destination for this run of the job.
+CREATE TABLE IF NOT EXISTS job_model_failures (
+    job_id INTEGER NOT NULL REFERENCES index_jobs ON DELETE CASCADE,
+    profile_rowid INTEGER NOT NULL REFERENCES model_profiles ON DELETE CASCADE,
+    attempts INTEGER NOT NULL CHECK (attempts >= 0),
+    error_code TEXT NOT NULL,
+    retry_at INTEGER NOT NULL CHECK (retry_at >= 0),
+    PRIMARY KEY (job_id, profile_rowid)
+) STRICT;
+
+-- Recovering an interrupted lease refunds that lease's attempt, but must
+-- preserve earlier failures. A new run gets a fresh retry budget.
+CREATE TRIGGER IF NOT EXISTS clear_job_model_failures AFTER UPDATE OF state, attempts ON index_jobs
+WHEN NEW.state IN ('done', 'dead', 'superseded')
+    OR (NEW.state = 'queued' AND OLD.state <> 'leased' AND NEW.attempts = 0) BEGIN
+    DELETE FROM job_model_failures WHERE job_id = NEW.job_id;
+END;
+
+-- Retry now advances outstanding deadlines without reviving rejected input.
+CREATE TRIGGER IF NOT EXISTS advance_job_model_retries AFTER UPDATE OF run_after ON index_jobs
+WHEN OLD.state = 'queued' AND NEW.state = 'queued' AND NEW.attempts > 0
+    AND NEW.run_after < OLD.run_after AND NEW.error_code IS NULL BEGIN
+    UPDATE job_model_failures SET retry_at = NEW.run_after
+    WHERE job_id = NEW.job_id AND retry_at > NEW.run_after;
+END;
 
 CREATE TABLE IF NOT EXISTS config_audit (
     audit_id INTEGER PRIMARY KEY,

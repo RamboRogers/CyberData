@@ -1,13 +1,20 @@
 // Copyright 2026 Matthew Rogers
 // SPDX-License-Identifier: Apache-2.0
 
+import { activeModels } from './models.js';
+
 const $ = (id) => document.getElementById(id);
 
 // Local viewing reuses indexed text. Manual analysis is independent of
 // the automatic, permission-gated indexing pass.
-function visionProfile(st) {
-  const model = st?.active_summarizer;
-  return model?.approved && model.options?.modalities?.includes('image') ? model : null;
+function visionProfiles(st) {
+  return activeModels(st).filter(
+    (m) =>
+      m.role === 'summarizer' &&
+      m.approved &&
+      Array.isArray(m.options?.modalities) &&
+      m.options.modalities.some((v) => String(v).toLowerCase() === 'image')
+  );
 }
 
 function destination(profile) {
@@ -87,7 +94,8 @@ export function pdfTools({ state, api, toast, esc, refreshStatus, switchView }) 
   }
 
   function review(det, first) {
-    const profile = visionProfile(state.status);
+    const profiles = visionProfiles(state.status);
+    const profile = profiles.find((m) => m.profile_rowid === det.vision_profile_rowid);
     const canSend = det.can_summarize && !!profile;
     let total = 0,
       page = first;
@@ -148,14 +156,14 @@ export function pdfTools({ state, api, toast, esc, refreshStatus, switchView }) 
       next = $('pdf-next');
     const disclosure = $('pdf-disclosure');
     if (canSend) {
-      disclosure.textContent = `Send this page image to ${destination(profile)} for visual analysis and transcription. This one-time result stays out of the index.`;
+      disclosure.textContent = `Send this page to ${destination(profile)} for analysis and transcription. If the server rejects the image, CyberData may resend an adjusted JPEG once to the same server. The result stays out of the index.`;
     } else {
       send.classList.add('hidden');
       disclosure.textContent = det.names_only
         ? 'This folder is set to filenames only. You can still inspect the page locally.'
-        : !profile
+        : !profiles.length
           ? 'Choose a vision-capable summarizer in Models & System to analyze a page.'
-          : 'To analyze this page, allow selected previews for this model in Folders.';
+          : 'Allow previews for a vision model in Folders, then reopen this PDF.';
     }
     const pageRequest = (signal, profileID = 0) =>
       api('/api/files/' + encodeURIComponent(det.file.file_id) + '/pdf-page', {
@@ -274,36 +282,38 @@ export function pdfTools({ state, api, toast, esc, refreshStatus, switchView }) 
     checking = true;
     try {
       const data = await api('/api/pdf/status');
-      const profile = visionProfile(st);
+      const profiles = visionProfiles(st);
+      const hasVision = profiles.length > 0;
       const offline =
-        profile &&
-        st.model_health?.some((h) => h.profile_rowid === profile.profile_rowid && h.status === 'offline');
+        hasVision &&
+        profiles.every((m) => st.model_health?.some((h) => h.profile_rowid === m.profile_rowid && h.status === 'offline'));
       const hash = JSON.stringify([
         data,
         st.pdf_reader_available,
         st.indexing_paused,
-        profile?.profile_rowid,
+        st.active_summarizer?.profile_rowid,
+        profiles.map((m) => m.profile_rowid),
         offline,
       ]);
       if (previousStats === hash) return;
       previousStats = hash;
       const label = !st.pdf_reader_available
         ? 'Text layer only'
-        : !profile
+        : !hasVision
           ? 'No vision model'
           : offline
             ? 'Vision model offline'
             : 'Vision analysis';
       const eligible = data.eligible && st.pdf_reader_available;
-      const refreshable = data.vlm_eligible && st.pdf_reader_available && profile;
-      const route = profile ? esc(destination(profile)) : '';
+      const refreshable = data.vlm_eligible && st.pdf_reader_available && hasVision;
+      const route = profiles.map((m) => esc(destination(m))).join(' → ');
       const hint = !st.pdf_reader_available
         ? 'Page rendering is unavailable. Check the CyberData service and reconnect.'
-        : !profile
+        : !hasVision
           ? 'Activate an image-capable summarizer, then allow selected previews in Folders.'
           : offline
             ? `Test ${route} before retrying. Existing transcripts remain searchable.`
-            : `During indexing, ${route} analyzes and transcribes scanned pages in folders that allow previews. Read and Find use local text.`;
+            : `During indexing, CyberData tries permitted vision models in order (${route}). Read and Find use local text.`;
       const legacy = data.legacy_ocr
         ? `<p class="muted-text">Legacy OCR remains in ${data.legacy_ocr.toLocaleString()} PDF${data.legacy_ocr === 1 ? '' : 's'}.</p>`
         : '';
@@ -323,14 +333,14 @@ export function pdfTools({ state, api, toast, esc, refreshStatus, switchView }) 
         (refreshable
           ? `<div class="pdf-recovery-line">
         <div><strong>${data.vlm_eligible.toLocaleString()} PDF${data.vlm_eligible === 1 ? '' : 's'} ready for vision analysis</strong>
-        <small>Send selected scans to ${route} to index page insights and replace legacy or missing text. Only permitted folders are included.</small></div>
+        <small>Replace missing or older text using the first available model permitted for each folder (${route}).</small></div>
         <button id="pdf-refresh-vlm" type="button" class="btn btn-secondary btn-sm">${st.indexing_paused ? 'Queue analysis' : 'Analyze scans'}</button>
       </div>`
           : '') +
         (eligible
           ? `<div class="pdf-recovery-line">
         <div><strong>${data.eligible.toLocaleString()} PDF preview${data.eligible === 1 ? '' : 's'} can be retried</strong>
-        <small>Retry failed or empty previews. ${profile ? `Permitted page images may go to ${route}.` : 'Only embedded text is available without a vision model.'}</small></div>
+        <small>Retry failed or empty previews. ${hasVision ? `Permitted page images may go to ${route}.` : 'Only embedded text is available without a vision model.'}</small></div>
         <button id="pdf-repair" type="button" class="btn btn-secondary btn-sm">${st.indexing_paused ? 'Queue for resume' : 'Retry PDFs'}</button>
       </div>`
           : '');
@@ -344,7 +354,7 @@ export function pdfTools({ state, api, toast, esc, refreshStatus, switchView }) 
         try {
           const result = await api(transcribe ? '/api/pdf/refresh-vlm' : '/api/pdf/repair', {
             method: 'POST',
-            body: JSON.stringify(transcribe ? { profile_rowid: profile.profile_rowid } : {}),
+            body: JSON.stringify(transcribe ? { profile_rowid: st.active_summarizer.profile_rowid } : {}),
           });
           toast(
             `${result.queued} PDF preview${result.queued === 1 ? '' : 's'} queued${st.indexing_paused ? ' for resume' : ''}`

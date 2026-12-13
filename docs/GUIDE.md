@@ -1,6 +1,6 @@
 # CyberData operating guide
 
-[Overview and demo](../README.md) · [Installation](#start-cyberdata) · [Agent deployment](#search-with-an-agent) · [Local model setup](#configuration-example) · [Privacy](#privacy-and-safeguards) · [Upgrades](#upgrading-an-existing-installation) · [Checks](#verification)
+[Overview and demo](../README.md) · [Installation](#start-cyberdata) · [Agent deployment](#search-with-an-agent) · [Local model setup](#manage-models) · [Privacy](#privacy-and-safeguards) · [Upgrades](#upgrading-an-existing-installation) · [Checks](#verification)
 
 ## Start CyberData
 
@@ -31,18 +31,18 @@ CGO_ENABLED=0 go build -trimpath -o bin/cyberdata ./cmd/cyberdata
 ./bin/cyberdata serve
 ```
 
-Open [the local dashboard](http://127.0.0.1:8766/). Add a folder in **Folders**, or press `/` to search. Filenames work without a model. To enable semantic search, configure an embedding profile in **Models & System**. A separate summarizer can curate using filenames. Sending previews to a summarizer or summaries to an embedding model requires folder permission. New model destinations start with names and metadata only. **Filenames only** also stops automatic preview reads and model requests for the folder.
+Open [the local dashboard](http://127.0.0.1:8766/). Add a folder in **Folders**, or press `/` to search. Keyword search works without a model. [Add a model](#manage-models) to search by meaning, summarize selected files or read scans. **Filenames only** stops automatic preview reads and model requests for the folder.
 
 ### Reading and repairing PDFs
 
 CyberData embeds the same PDFium WebAssembly engine in the Go executable on macOS, Linux and Windows. The engine reads existing text and rasterizes requested pages. Go handles resizing, compositing and JPEG encoding. The model receives only authorized, bounded previews. No system PDF viewer, OCR framework, image converter or separate PDF executable is needed.
 
-1. In **Models & System**, select an approved, image-capable summarizer that supports the OpenAI chat completions format. CyberData uses the active profile, so you can switch VLMs without changing the application. The page client connects directly to loopback or private-network addresses.
+1. In **Models & System**, add an OpenAI-compatible summarizer with **Supports images** checked. The page client connects directly to loopback or private-network addresses. Automatic analysis can retry the document with the next permitted vision model.
 2. In **Folders**, allow selected previews for that profile. CyberData skips zero-byte files before curation, extraction, embedding and model calls. If an indexed file becomes empty, its index entry is removed. A later scan picks up the file once it contains data again.
 3. When a PDF is indexed, CyberData reads its embedded text. For sparse or damaged text layers, the renderer supplies up to three reduced page images to the approved VLM, one page per request. Completely white pages are skipped. No system OCR fallback runs.
 4. **Activity → Analyze scans** converts eligible old OCR previews and revisits scans that previously lacked vision access. If the model is unavailable, the job retries with backoff. A successful replacement updates the transcript, structured insights and search index together. A failed replacement leaves the previous preview available. **Retry PDFs** separately repairs eligible failed or missing previews.
 5. Inspect a result to see the document type, summary, labeled facts and visual relationships such as table values, checkboxes or chart comparisons. **Read Source** and **Find in File** use embedded text and retained, page-labeled VLM transcripts. A model interpretation is a search aid. Verify important details against the original.
-6. **View page → Analyze page** lets you inspect any selected page visually, including charts on pages with embedded text. This one-time action sends a reduced image of that page to the selected private VLM. Copy its analysis or transcription separately. The action does not change the index.
+6. **View page → Analyze page** lets you inspect any selected page visually, including charts on pages with embedded text. This one-time action sends a reduced image only to the model shown. It never retries with another model or changes the index. Copy the analysis or transcription separately.
 
 Automatic sampling defaults to the opening three pages, 2,048 estimated text tokens and 8 MiB of source reads. Each rendered image is at most 1,280 pixels on its long edge. Larger PDFs retain the portable text reader. Explicit page previews support documents up to 16 MiB. Find in File checks embedded text on up to 150 pages. Only retained, indexed VLM transcriptions are available to local page reads and find operations. They never trigger a fresh model call.
 
@@ -80,7 +80,7 @@ Automatic starts at 15 minutes. Two batches with changes in the past 15 minutes 
 - **Schedules** supports multiple named scans for all folders or one watched folder. Choose weekdays, weekends, every day or specific days, a start time and an IANA time zone. Each row shows the next run in your browser's zone. **Run now** leaves the recurrence unchanged. Disable or delete rules to stop scheduled full scans while keeping live monitoring and periodic checks.
 - **Activity** shows active scans, file jobs, pending retries, failure details and the latest 20 scans. Select a folder or failure reason to narrow a retry. Select a job's filename to inspect it. Stop a scan to interrupt the walk. Cancel a queued job to skip that job for its current file revision. **Cancelled → Requeue** restores it. Completed and cancelled job lists describe current, eligible file revisions.
 - **Pause indexing** suspends live monitoring, periodic checks, full scans, schedules and new job leases. A running file operation may finish. Pause until you resume or choose 15 minutes, 1 hour, 4 hours or 24 hours. The pause deadline survives restart. Search stays available. **Resume indexing** checks for missed changes and continues queued work. An interrupted folder walk restarts from the root and reuses the existing inventory.
-- After a crash the service records interrupted scans and reclaims unfinished jobs without spending an attempt. Temporary failures back off for up to five attempts. Malformed files and permanent failures stay visible for manual review. Retrying a job preserves the same source limits. If a folder goes offline, CyberData retains its index and rechecks access every minute.
+- After a crash the service records interrupted scans and reclaims unfinished jobs without spending an attempt. Temporary model failures use [per-model retry limits](#model-limits). Malformed files and permanent failures stay visible for manual review. Retrying a job preserves the same source limits. If a folder goes offline, CyberData retains its index and rechecks access every minute.
 - **[AI Connect](http://127.0.0.1:8766/#connect)** installs the search skill and connects local clients using the active executable and relay paths. Keep the app in a stable location if clients use its bundled executable.
 
 ## Search with an agent
@@ -165,9 +165,74 @@ For a client on another host, review [Privacy and safeguards](#privacy-and-safeg
 - For example, `ebooks` skips `<root>/ebooks` and everything under it, not `<root>/ebooks-backup`, `<root>/Projects/ebooks`, or EPUB files elsewhere. To exclude `Projects/ebooks`, add that exact relative path. No user-defined folder names or ebook formats are excluded by default.
 - Saving hides already indexed files in that subtree immediately from dashboard and MCP search, inspect, and read. CyberData stops scanning and processing the subtree and removes its entries from the local index in the background. It never deletes the originals. Removing an exclusion schedules a fresh scan after cleanup; old results do not simply reappear. Ordinary MCP clients cannot change these rules.
 
+## Manage models
+
+Both roles are optional. Choose **Embeddings** to search by meaning or **Summarizer** to review filenames and summarize selected previews. A vision-capable summarizer can also read scans. You can use the same server for both roles or choose different servers.
+
+### Connect a model
+
+1. Start your model server. Open [**Models & System**](http://127.0.0.1:8766/#system) and choose **Add model**. If the controls below are missing, [update the service](#upgrading-an-existing-installation) with a build from this checkout.
+2. Choose the **Role** and **API format**, then enter the **Server URL** as seen from the computer running CyberData. For example, `http://127.0.0.1:8000` points to a server on that computer. CyberData adds the path for the selected format. You can also paste a full endpoint.
+3. If the server requires a bearer token, open **API key settings** and enter the [environment variable name](#servers-that-require-an-api-key).
+4. Click **Find models** to list IDs from `/v1/models`. Pick a model that supports the role. If the server has no listing, enter its exact **Model ID** manually. The optional **Display name** helps distinguish servers that offer the same ID.
+5. Choose **Test connection**. CyberData sends synthetic input, including a generated image if you checked **Supports images**. A successful test verifies that the server accepts the request. It does not grant access to files or guarantee transcription quality.
+6. Under **Use as**, choose **Primary** for your first model or **Save for later** to keep it inactive. Click **Save model**.
+7. Review **Folders**. On existing folders, a newly selected profile starts with filenames and metadata only. Allow previews for each summarizer and generated summaries for each embedding model separately. When adding a folder, the shared permission applies to **all listed destinations**, including fallbacks. Leave it off to choose individually afterward.
+
+### Servers that require an API key
+
+Set the key in the environment of the process that starts CyberData, then restart the service. On the CyberData host, open the loopback dashboard and enter only the variable name, such as `CYBERDATA_MODEL_LOCAL_KEY`. Dashboard names must start with `CYBERDATA_MODEL_` followed by uppercase letters, digits or underscores. Keep key values out of the dashboard, URLs and YAML.
+
+If CyberData cannot find the variable, check how you started the service. A macOS menu bar app opened from Finder does not inherit variables set in your terminal. You can [start the standalone service](#start-cyberdata) from the terminal where you set the variable and connect the menu to it. The [first-run YAML](#configuration-example) also accepts existing environment variable names without the dashboard prefix.
+
+### Set priorities or remove a model
+
+Each role has its own primary and numbered fallbacks. Choose **Add fallback** for a new connection or **Use as fallback** on a saved model. Use the arrows to change their order.
+
+| Action | What happens |
+| --- | --- |
+| **Set primary** | A fallback swaps places with the primary. Choosing a saved model or adding a new primary moves the previous primary to **Saved**. |
+| **Remove fallback** | The model moves to **Saved**. Saved profiles keep their own permissions for later use. |
+| **Disable role** | All models for that role move to **Saved**. To restart, choose a primary and add any fallbacks again. |
+| **Delete model** | CyberData removes the connection, folder permissions and that profile’s embedding vectors. Deleting a primary promotes the first fallback or disables the role if none remain. Existing summaries retain their model attribution. Original files and the server’s models stay intact. |
+
+**Saved** profiles receive no automatic requests. For automatic summaries, CyberData tries permitted models in order and skips any that lack a required capability. A fallback needs its own folder permission to receive previews.
+
+**Every selected embedding model builds its own index**, even when the primary is healthy. Each can receive filenames and any summaries you permit. Allow extra indexing time, disk space and provider usage. Search tries ready models in order, one at a time, and compares the query only with vectors from the same model. If none are available, **Hybrid** uses keyword matches. Choose **Keyword** to keep the query local.
+
+If a connection changes, choose **Copy settings** to create a separate profile with its own permissions. Changing the server URL clears the copied API key reference. Test the new connection before retiring the old one. For uninterrupted semantic search, add the replacement as a fallback first. Let it finish indexing, then choose **Set primary**. Review its folder permissions before removing the old model.
+
+### Model limits
+
+In **Models & System**, select **Limits** on a model or open **Advanced settings** while adding one. Choose **Save limits** to apply changes to an existing profile. This preserves its permissions, priority and index. **Reset to defaults** restores the suggested values in the form.
+
+| Setting | First-run YAML key | Default | Range |
+| --- | --- | ---: | ---: |
+| Request timeout (seconds) | `timeout_seconds` | 120 | 5–150 |
+| Automatic retries | `max_retries` | 4 | 0–4 |
+| File summary (tokens) | `summary_tokens` | 400 | 64–4,096 |
+| Folder recommendations (tokens) | `curator_tokens` | 3,072 | 128–8,192 |
+| PDF page (tokens) | `pdf_tokens` | 3,072 | 128–8,192 |
+| Simultaneous images per endpoint | `vision_concurrency` | 2 | 1–4 |
+| Automatic page timeout (seconds) | `pdf_page_timeout_seconds` | 60 | 5–120 |
+| Whole PDF timeout (seconds) | `pdf_document_timeout_seconds` | 150 | 10–150 |
+| Analyze page timeout (seconds) | `interactive_timeout_seconds` | 90 | 5–120 |
+
+Both roles support request timeout and retries. Summarizers also have output limits. Check **Supports images** to show image and PDF settings. Output tokens limit the model’s reply. The separate `sampling` settings control how much of the source CyberData reads.
+
+Automatic PDF pages and fallbacks share the first eligible model’s **Whole PDF timeout**. Each fallback can shorten its own turn. Each page also respects the request timeout and the automatic page timeout. **Analyze page** uses its own timeout and the request timeout, and contacts only the model shown.
+
+### Troubleshoot model requests
+
+Open **Models & System → Model diagnostics** and select **Errors only**. CyberData keeps the last 40 events across saved summarizer and vision profiles in memory until restart. Failure logs also include redacted status and timing details. Diagnostics omit file paths, prompts, images, replies and keys. For embeddings, check the model’s status and **Activity**.
+
+- **Output limit reached** means CyberData discarded an incomplete reply. Raise the output tokens for the task shown, then retry the failed job in **Activity**.
+- **Model timed out** or **Rate limit reached** can indicate an overloaded server. Try one simultaneous image per endpoint. **Adjusted image** means CyberData retried a rejected preview once with a reformatted JPEG after checking permission again.
+- The **Automatic retries** setting controls how often CyberData retries temporary indexing failures. If a folder recommendation fails, local preview extraction continues while the curator waits to retry. Each destination gets its own retry count. Set it to zero to skip delayed retries for that model. A permitted fallback can still run. A busy server can request a wait of up to 15 minutes. **Retry now** advances a scheduled retry. After correcting a permanent failure, use **Retry** on the failed job to start a fresh attempt.
+
 ## Configuration example
 
-Folder curation needs one OpenAI-compatible chat endpoint (`/v1/chat/completions`, with image inputs only where supported and allowed). The existing `summarizer` chat profile also serves the folder curator. Add a separate embedding model only for semantic search. The generic embedding adapter uses `/v1/embeddings`; the optional Nemotron adapter uses `/v2/embed` with distinct `document` and `query` input types. No specific model, host, or document collection is required.
+The OpenAI-compatible adapters use `/v1/chat/completions` for summarization and `/v1/embeddings` for embeddings. The Nemotron adapter uses `/v2/embed` with distinct `document` and `query` input types.
 
 For a fresh installation, save a configuration file outside the folders to be indexed. This example uses the local APIs published by [oMLX](https://github.com/jundot/omlx#api-compatibility) and [mlx-serve](https://mlxserve.com/api/). You can run both roles on a single compatible server or use different servers. Replace the two model IDs, folder path and ports to match your setup. Remove the `api_key_env` line when the chosen server does not require a key.
 
@@ -196,6 +261,9 @@ models:
         model: your-chat-model-id
         modalities: [text]
         api_key_env: OMLX_API_KEY
+        limits:
+          max_retries: 2
+          summary_tokens: 600
   embeddings:
     active_profile: local-embeddings
     profiles:
@@ -203,9 +271,13 @@ models:
         adapter: openai_embeddings
         endpoint: http://127.0.0.1:11234/v1/embeddings
         model: your-embedding-model-id
+        limits:
+          timeout_seconds: 45
 ```
 
-Supply the named environment variable to the **service process** if the server requires a bearer token. Keep credentials out of the YAML and URLs. Check the model names with your server's `/v1/models` endpoint. For an image-capable chat model, set `modalities: [text, image]` and allow the selected previews in the folder settings.
+For either role, set `active_profile` to its primary profile name. To add fallbacks, define each under that role’s `profiles` and add `fallback_profiles: [backup, spare]` alongside `active_profile`, using your own profile names in priority order.
+
+The `limits` block is optional per profile. Omitted fields use the [defaults above](#model-limits). For an image-capable chat model, set `modalities: [text, image]` and allow selected previews in the folder settings. For a server that handles one page at a time, add `vision_concurrency: 1` under that profile’s `limits`.
 
 ```sh
 ./bin/cyberdata serve --config /absolute/path/to/cyberdata.yaml
@@ -213,7 +285,7 @@ Supply the named environment variable to the **service process** if the server r
 
 The service imports model profiles, watched folders and the daily rule into a new index. Once imported, manage these settings from the dashboard. Changing the bootstrap file will not override the saved settings. The [example configuration](cyberdata.example.yaml) also shows separate profile IDs and a named time zone.
 
-The example allows names and metadata to reach the active models. With `allow_content: false`, CyberData can still extract local previews. To skip automatic preview reads and model calls for the folder, set `names_only: true`. To keep a folder out of CyberData altogether, exclude it or leave it outside watched roots.
+The example allows names and metadata to reach the selected models. With `allow_content: false`, CyberData can still extract local previews. Setting `allow_content: true` grants content access for that folder to all selected primaries and fallbacks. To skip automatic preview reads and model calls for the folder, set `names_only: true`. To keep a folder out of CyberData altogether, exclude it or leave it outside watched roots.
 
 ## Privacy and safeguards
 

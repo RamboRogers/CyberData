@@ -29,7 +29,7 @@ const (
 // Only the embedding lane probes a new target. Scans and summary workers
 // remain usable when a model is slow, absent or temporarily unreachable.
 func (e *Engine) targetGeneration(ctx context.Context, prof store.ModelProfile) (*store.EmbeddingGeneration, error) {
-	gen, err := e.Store.GetTargetGeneration(ctx)
+	gen, err := e.Store.EmbeddingTarget(ctx, prof.ProfileRowID)
 	if err != nil || gen != nil {
 		return gen, err
 	}
@@ -52,9 +52,15 @@ func (e *Engine) targetGeneration(ctx context.Context, prof store.ModelProfile) 
 	return &created, err
 }
 
+func (e *Engine) cooldownUntil(profileID int64) int64 {
+	if h, ok := e.Models.GetHealth(profileID); ok && h.Status == "offline" {
+		return max(h.RetryAt, h.LastCheckAt+(30*time.Second).Milliseconds())
+	}
+	return 0
+}
+
 func (e *Engine) modelCoolingDown(profileID int64) bool {
-	h, ok := e.Models.GetHealth(profileID)
-	return ok && h.Status == "offline" && time.Since(time.UnixMilli(h.LastCheckAt)) < 30*time.Second
+	return e.cooldownUntil(profileID) > store.NowMs()
 }
 
 // Lease only work that can start immediately. A slow sample or summary
@@ -94,7 +100,7 @@ func (e *Engine) workerLoop(ctx context.Context) {
 			}
 		}
 		for active < slots && ctx.Err() == nil {
-			jobs, err := e.Store.LeaseJobs(ctx, "refresh_file", 1, 3*time.Minute)
+			jobs, err := e.Store.LeaseJobs(ctx, "refresh_file", 1, modelLease)
 			if err != nil || len(jobs) == 0 {
 				break
 			}
@@ -119,47 +125,74 @@ func (e *Engine) recoverJobs(ctx context.Context, jobs []store.IndexJob) {
 }
 
 func (e *Engine) embeddingLoop(ctx context.Context, wake <-chan struct{}) {
+	// A stalled provider must not block other indexes. Bound concurrent
+	// requests and serialize work for each immutable model profile.
+	const slots = 3
+	busy := map[int64]bool{}
+	finished := make(chan int64, slots)
+	var workers sync.WaitGroup
+	defer workers.Wait()
+	var pending []store.ModelProfile
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case id := <-finished:
+			delete(busy, id)
 		case <-wake:
-		}
-		settings, err := e.Store.GetSettings(ctx)
-		if err != nil || settings.IndexingPaused || settings.EmbeddingTargetProfileRowID == nil {
-			continue
-		}
-		prof, err := e.Store.GetModelProfile(ctx, *settings.EmbeddingTargetProfileRowID)
-		if err != nil || !prof.Approved || e.modelCoolingDown(prof.ProfileRowID) {
-			continue
-		}
-		gen, err := e.targetGeneration(ctx, *prof)
-		if err != nil || gen == nil || gen.ProfileRowID != prof.ProfileRowID {
-			continue
-		}
-		more, err := e.Store.BackfillEmbeddingJobs(ctx, *gen, 128)
-		if err != nil {
-			if ctx.Err() == nil {
-				e.Logger.Warn("could not queue missing vectors", "err", err)
+			chain, err := e.Store.ModelChain(ctx, "embeddings")
+			if err != nil {
+				continue
 			}
-			continue
+			pending = chain
 		}
-		// Alternate batches so a filename rebuild cannot starve summaries.
-		for ctx.Err() == nil {
-			names := e.embedNext(ctx, "embed_filename", 32, *prof, *gen)
-			summaries := e.embedNext(ctx, "embed_summary", 16, *prof, *gen)
-			if !names && !summaries {
-				break
+		for len(pending) > 0 && len(busy) < slots {
+			prof := pending[0]
+			pending = pending[1:]
+			if busy[prof.ProfileRowID] || e.modelCoolingDown(prof.ProfileRowID) {
+				continue
 			}
+			busy[prof.ProfileRowID] = true
+			workers.Go(func() {
+				defer func() { finished <- prof.ProfileRowID }()
+				e.indexEmbeddings(ctx, prof)
+			})
 		}
-		if more {
-			e.WakeWorkers()
-			continue
+	}
+}
+
+func (e *Engine) indexEmbeddings(ctx context.Context, prof store.ModelProfile) {
+	settings, err := e.Store.GetSettings(ctx)
+	if err != nil || settings.IndexingPaused || settings.EmbeddingTargetProfileRowID == nil {
+		return
+	}
+	primary := *settings.EmbeddingTargetProfileRowID == prof.ProfileRowID
+	gen, err := e.targetGeneration(ctx, prof)
+	if err != nil || gen == nil || gen.ProfileRowID != prof.ProfileRowID {
+		return
+	}
+	more, err := e.Store.BackfillEmbeddingJobs(ctx, *gen, 128)
+	if err != nil {
+		if ctx.Err() == nil {
+			e.Logger.Warn("could not queue missing vectors", "err", err)
 		}
-		if gen.State != "serving" && ctx.Err() == nil {
-			if err := e.Store.ActivateGeneration(ctx, gen.GenerationID); err != nil {
-				e.Logger.Warn("could not activate embedding generation", "err", err)
-			}
+		return
+	}
+	// Alternate batches so a filename rebuild cannot starve summaries.
+	for ctx.Err() == nil {
+		names := e.embedNext(ctx, "embed_filename", 32, prof, *gen)
+		summaries := e.embedNext(ctx, "embed_summary", 16, prof, *gen)
+		if !names && !summaries {
+			break
+		}
+	}
+	if more {
+		e.WakeWorkers()
+		return
+	}
+	if (gen.State == "building" || primary && gen.State != "serving") && ctx.Err() == nil {
+		if err := e.Store.ActivateGeneration(ctx, gen.GenerationID); err != nil {
+			e.Logger.Warn("could not activate embedding generation", "err", err)
 		}
 	}
 }
@@ -168,22 +201,16 @@ func (e *Engine) embedNext(ctx context.Context, kind string, limit int, prof sto
 	if e.modelCoolingDown(prof.ProfileRowID) {
 		return false
 	}
-	jobs, err := e.Store.LeaseEmbeddingJobs(ctx, kind, limit, 2*time.Minute, gen.GenerationID)
+	jobs, err := e.Store.LeaseEmbeddingJobs(ctx, kind, limit, modelLease, gen.GenerationID)
 	if err != nil || len(jobs) == 0 {
 		return false
 	}
 	defer e.recoverJobs(ctx, jobs)
 	// All subdivisions share one provider deadline, shorter than the lease.
-	modelCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	modelCtx, cancel := context.WithTimeout(ctx, time.Duration(prof.Limits().TimeoutSeconds)*time.Second)
 	defer cancel()
 	e.embedBatch(ctx, modelCtx, jobs, prof, gen)
 	return true
-}
-
-func (e *Engine) failBatch(ctx context.Context, jobs []store.IndexJob, code string) {
-	for _, j := range jobs {
-		_ = e.Store.FailJob(ctx, j.JobID, j.LeaseToken, code, false, 30*time.Second)
-	}
 }
 
 func (e *Engine) embedBatch(ctx, modelCtx context.Context, jobs []store.IndexJob, prof store.ModelProfile, gen store.EmbeddingGeneration) {
@@ -224,7 +251,10 @@ func (e *Engine) embedBatch(ctx, modelCtx context.Context, jobs []store.IndexJob
 	vecs, err := e.Models.Embed(modelCtx, prof, texts, "document")
 	if err != nil {
 		if !errors.Is(err, models.ErrBatchRejected) || modelCtx.Err() != nil {
-			e.failBatch(ctx, batch, "embed_transient")
+			for _, j := range batch {
+				failure := modelFailure(err, j.Attempts, prof.Limits().MaxRetries)
+				e.failModelJob(ctx, j, &routeFailure{code: failure.Code, retryAt: failure.RetryAt})
+			}
 			return
 		}
 		if len(batch) == 1 {
@@ -236,6 +266,12 @@ func (e *Engine) embedBatch(ctx, modelCtx context.Context, jobs []store.IndexJob
 		mid := len(batch) / 2
 		e.embedBatch(ctx, modelCtx, batch[:mid], prof, gen)
 		e.embedBatch(ctx, modelCtx, batch[mid:], prof, gen)
+		return
+	}
+	if e.Models.CheckDimensions(prof, len(vecs[0]), gen.Dimensions) != nil {
+		for _, j := range batch {
+			_ = e.Store.FailJob(ctx, j.JobID, j.LeaseToken, "dimension_mismatch", true, 0)
+		}
 		return
 	}
 	save := e.Store.SaveFilenameVector
@@ -250,10 +286,6 @@ func (e *Engine) embedBatch(ctx, modelCtx context.Context, jobs []store.IndexJob
 		}
 		if !e.isFilePermittedForModel(ctx, files[i], prof.ProfileRowID, summary) {
 			_ = e.Store.CompleteJob(ctx, j.JobID, j.LeaseToken)
-			continue
-		}
-		if len(vecs[i]) != gen.Dimensions {
-			_ = e.Store.FailJob(ctx, j.JobID, j.LeaseToken, "dimension_mismatch", true, 0)
 			continue
 		}
 		err = save(ctx, j.FileRowID, j.FileRevision, gen.GenerationID, gen.Dimensions, store.HashString(texts[i]), blob)
@@ -316,12 +348,12 @@ func (e *Engine) processRefreshFile(ctx context.Context, j store.IndexJob) {
 	}
 	wantVLM := strings.HasPrefix(j.PipelineKey, "label_selected:")
 	migration := strings.HasPrefix(j.PipelineKey, "pdf_vlm:")
-	profile := e.pageProfile(ctx, f, j.PipelineKey)
-	if migration && profile == nil {
+	vision := e.pageProfiles(ctx, f, j.PipelineKey)
+	if migration && len(vision.profiles) == 0 {
 		_ = e.Store.FailJob(ctx, j.JobID, j.LeaseToken, "pdf_vlm_permission", true, 0)
 		return
 	}
-	budget := extract.Budget{MaxSourceBytes: e.Config.Sampling.MaxSourceBytes, MaxTextTokens: e.Config.Sampling.MaxTextTokens, MaxPDFPages: e.Config.Sampling.MaxPDFPages, RenderPDFScans: profile != nil}
+	budget := extract.Budget{MaxSourceBytes: e.Config.Sampling.MaxSourceBytes, MaxTextTokens: e.Config.Sampling.MaxTextTokens, MaxPDFPages: e.Config.Sampling.MaxPDFPages, RenderPDFScans: len(vision.profiles) != 0}
 	out := sampleIsolated(ctx, sampleRequest{Root: root.AbsolutePath, RelativePath: f.RelativePath, Signature: f.StatSignature, Budget: budget})
 	if ctx.Err() != nil {
 		return // interrupted lease is recoverable, not a file failure
@@ -364,13 +396,17 @@ func (e *Engine) processRefreshFile(ctx context.Context, j store.IndexJob) {
 	var analysis *store.SummaryRecord
 	if sampleRes.PDF != nil || migration {
 		var code string
-		sampleRes, analysis, code = e.analyzeScans(ctx, j, f, root.AbsolutePath, profile, sampleRes, budget)
+		sampleRes, analysis, code, err = e.analyzeScans(ctx, j, f, root.AbsolutePath, vision, sampleRes, budget)
+		if err != nil {
+			e.failModelJob(ctx, j, err)
+			return
+		}
 		if code != "" {
 			if code == "file_changed" {
 				e.TriggerScan(f.RootID)
 			}
 			if ctx.Err() == nil {
-				_ = e.Store.FailJob(ctx, j.JobID, j.LeaseToken, code, code != "pdf_vlm_unavailable" && code != "file_changed", 30*time.Second)
+				_ = e.Store.FailJob(ctx, j.JobID, j.LeaseToken, code, code != "file_changed", 30*time.Second)
 			}
 			return
 		}
@@ -419,56 +455,34 @@ func (e *Engine) processRefreshFile(ctx context.Context, j store.IndexJob) {
 	if analysis != nil {
 		e.WakeWorkers()
 	} else if wantVLM && indexState == "ready" {
-		if err := e.enrichSample(ctx, f, sampleRes, j.PipelineKey); err != nil {
-			if ctx.Err() == nil {
-				// The local sample remains searchable even when enrichment fails.
-				e.Logger.Warn("summary failed", "job_id", j.JobID, "attempt", j.Attempts)
-				_ = e.Store.FailJob(ctx, j.JobID, j.LeaseToken, "summary_transient", false, 30*time.Second)
-			}
+		if err := e.enrichSample(ctx, f, sampleRes, j); err != nil {
+			// The local preview remains searchable after a failed model pass.
+			e.failModelJob(ctx, j, err)
 			return
 		}
 	}
 	_ = e.Store.CompleteJob(ctx, j.JobID, j.LeaseToken)
 }
 
-func (e *Engine) enrichSample(ctx context.Context, f *store.FileRecord, sample *extract.Result, pipeline string) error {
-	settings, err := e.Store.GetSettings(ctx)
-	if err != nil || settings.SummarizerProfileRowID == nil {
+func (e *Engine) enrichSample(ctx context.Context, f *store.FileRecord, sampleRes *extract.Result, job store.IndexJob) error {
+	route, err := e.summarizers(ctx, f.RootID, true, len(sampleRes.ImageJPEG) > 0)
+	if err != nil || len(route.profiles) == 0 {
 		return err
 	}
-	// Never redirect a queued preview to a different model on retry.
-	expected := fmt.Sprintf("label_selected:p%d", *settings.SummarizerProfileRowID)
-	portable := fmt.Sprintf("portable-v1:p%d", *settings.SummarizerProfileRowID)
-	if pipeline != expected && pipeline != expected+":manual" && pipeline != portable && pipeline != portable+":label" {
-		return nil
-	}
-	prof, err := e.Store.GetModelProfile(ctx, *settings.SummarizerProfileRowID)
-	if err != nil || !prof.Approved || !e.isFilePermittedForModel(ctx, f, prof.ProfileRowID, true) {
-		return err
-	}
-	if len(sample.ImageJPEG) > 0 && !models.SupportsVision(*prof) {
-		return nil
-	}
-	if err := e.summarizeSample(ctx, f, *prof, sample); err != nil {
-		return err
-	}
-	// A completed summary is durable even if its embedding provider is
-	// offline. Let the separate embedding lane repair the missing vector.
-	if settings.EmbeddingTargetProfileRowID != nil {
-		e.WakeWorkers()
-	}
-	return nil
-}
-
-func (e *Engine) summarizeSample(ctx context.Context, f *store.FileRecord, prof store.ModelProfile, sampleRes *extract.Result) error {
-	// Skip image-only files if the summarizer doesn't support vision
-	if sampleRes.Text == "" && len(sampleRes.ImageJPEG) > 0 && !models.SupportsVision(prof) {
+	// A job may use permitted fallbacks, but cannot move to a new primary.
+	if !route.accepts(job.PipelineKey) {
 		return nil
 	}
 
-	inputHash := store.HashString(fmt.Sprintf("%s|%s|%s|%s", prof.ModelID, summaryPromptVersion, sampleRes.SampleHash, f.RelativePath))
-	if existing, err := e.Store.GetSummaryByRowID(ctx, f.FileRowID, f.FileRevision); err == nil && existing.SummaryInputHash == inputHash {
-		return nil // no-op: unchanged effective input
+	inputHash := func(prof store.ModelProfile) string {
+		return store.HashString(fmt.Sprintf("%s|%s|%s|%s", prof.ModelID, summaryPromptVersion, sampleRes.SampleHash, f.RelativePath))
+	}
+	if existing, err := e.Store.GetSummaryByRowID(ctx, f.FileRowID, f.FileRevision); err == nil {
+		for _, p := range route.profiles {
+			if existing.ProfileRowID == p.ProfileRowID && existing.SummaryInputHash == inputHash(p) {
+				return nil
+			}
+		}
 	}
 
 	sysPrompt := `You are CyberData's document indexer. Summarize the bounded opening sample of a user's file so AI agents can find it by meaning.
@@ -495,7 +509,29 @@ Rules:
 		}
 		userMsg += "\nDescribe the visible layout, objects and relationships. Preserve labels and values in charts, diagrams and forms. Never infer missing details."
 	}
-	reply, err := e.Models.ChatComplete(ctx, prof, sysPrompt, userMsg, sampleRes.ImageJPEG, 400)
+	var prof store.ModelProfile
+	var reply string
+	stage := "summary"
+	if len(sampleRes.ImageJPEG) > 0 {
+		stage = "image"
+	}
+	err = e.trySummarizers(ctx, route, job, false, func(attempt context.Context, p store.ModelProfile) error {
+		attempt = models.WithRequest(attempt, models.RequestInfo{Stage: stage, JobID: job.JobID, Attempt: job.Attempts,
+			Authorize: func(ctx context.Context) error {
+				if !e.previewAllowed(ctx, f, route.primary, p.ProfileRowID) {
+					return store.ErrRevisionConflict
+				}
+				return nil
+			},
+		})
+		prof = p
+		text, err := e.Models.ChatComplete(attempt, p, sysPrompt, userMsg, sampleRes.ImageJPEG, p.Limits().SummaryTokens)
+		reply = text
+		return err
+	})
+	if errors.Is(err, store.ErrRevisionConflict) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -519,16 +555,16 @@ Rules:
 	}
 
 	// Recheck policy right before commit
-	if !e.isFilePermittedForModel(ctx, f, prof.ProfileRowID, true) {
+	if !e.previewAllowed(ctx, f, route.primary, prof.ProfileRowID) {
 		return nil
 	}
 
-	return e.Store.SaveSummary(ctx, store.SummaryRecord{
+	err = e.Store.SaveSummary(ctx, store.SummaryRecord{
 		FileRowID:            f.FileRowID,
 		FileRevision:         f.FileRevision,
 		ProfileRowID:         prof.ProfileRowID,
 		SummaryPromptVersion: summaryPromptVersion,
-		SummaryInputHash:     inputHash,
+		SummaryInputHash:     inputHash(prof),
 		ContentSummary:       strings.TrimSpace(parsed.Summary),
 		Generated: map[string]any{
 			"keywords": parsed.Keywords,
@@ -536,6 +572,10 @@ Rules:
 			"entities": parsed.Entities,
 		},
 	})
+	if err == nil {
+		e.WakeWorkers()
+	}
+	return err
 }
 
 func (e *Engine) isFilePermittedForModel(ctx context.Context, f *store.FileRecord, profileRowID int64, needContent bool) bool {
@@ -572,8 +612,8 @@ func (e *Engine) isFilePermittedForModel(ctx context.Context, f *store.FileRecor
 	if policy.IsNamesOnlyOverridden(f.RelativePath, ovPaths) {
 		return false
 	}
-	grant, ok, err := e.Store.GetRootGrant(ctx, f.RootID, profileRowID)
-	if err != nil || !ok {
+	grant, err := e.Store.ActiveGrant(ctx, f.RootID, profileRowID)
+	if err != nil {
 		return false
 	}
 	if needContent && grant != "selected_content" {

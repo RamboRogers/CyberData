@@ -95,6 +95,12 @@ func TestBackfillSkipsPreviouslyAttemptedJobsBeforeLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := st.ActivateModelProfile(ctx, 0, "embeddings", p.ProfileRowID, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.EnsureEmbeddingGeneration(ctx, p.ProfileRowID, "fp1", 2, "fn1", "sum1", "q1"); err != nil {
+		t.Fatal(err)
+	}
 	if err := st.SetRootModelGrant(ctx, "r", p.ProfileRowID, "names_metadata", "test"); err != nil {
 		t.Fatal(err)
 	}

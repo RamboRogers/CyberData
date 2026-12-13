@@ -4,15 +4,17 @@
 package models
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
-	"github.com/RamboRogers/cyberdata/internal/store"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/RamboRogers/cyberdata/internal/store"
 )
 
 func TestVisionLocalOnly(t *testing.T) {
@@ -41,13 +43,26 @@ func TestVisionLocalOnly(t *testing.T) {
 		fmt.Fprint(w, `{"choices":[{"message":{"content":"{\"document_type\":\"Report\",\"summary\":\"Test summary\"}\n---TRANSCRIPT---\nFixture 42"}}]}`)
 	}))
 	defer server.Close()
-	profile := store.ModelProfile{Role: "summarizer", Adapter: "openai_chat", Endpoint: server.URL, Approved: true}
+	profile := store.ModelProfile{ProfileRowID: 1, Role: "summarizer", Adapter: "openai_chat", Endpoint: server.URL, Approved: true}
 	if _, err := client.AnalyzePDF(t.Context(), profile, data); err == nil {
 		t.Fatal("sent to text model")
 	}
 	profile.Options = map[string]any{"modalities": []string{"image"}}
 	if res, err := client.AnalyzePDF(t.Context(), profile, data); err != nil || res.Transcript != "Fixture 42" || res.Insights.DocumentType != "Report" {
 		t.Fatalf("analyze %+v %v", res, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := client.AnalyzePDF(ctx, profile, data); err == nil {
+		t.Fatal("cancelled page succeeded")
+	}
+	public := profile
+	public.Endpoint = "http://203.0.113.5:8000"
+	if _, err := client.AnalyzePDF(t.Context(), public, data); err == nil || !strings.Contains(err.Error(), "private-network") {
+		t.Fatal("public page policy", err)
+	}
+	if h, ok := client.GetHealth(profile.ProfileRowID); !ok || h.Status != "healthy" {
+		t.Fatal("cancelled or blocked page affected health", h)
 	}
 	profile.Endpoint += "/redirect"
 	if _, err := client.AnalyzePDF(t.Context(), profile, data); err == nil {

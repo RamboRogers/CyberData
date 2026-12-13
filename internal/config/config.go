@@ -57,8 +57,9 @@ type ModelsConfig struct {
 }
 
 type ModelRoleConfig struct {
-	ActiveProfile string                        `yaml:"active_profile"`
-	Profiles      map[string]ModelProfileConfig `yaml:"profiles"`
+	ActiveProfile    string                        `yaml:"active_profile"`
+	FallbackProfiles []string                      `yaml:"fallback_profiles"`
+	Profiles         map[string]ModelProfileConfig `yaml:"profiles"`
 }
 
 type ModelProfileConfig struct {
@@ -68,6 +69,7 @@ type ModelProfileConfig struct {
 	Revision   string         `yaml:"revision"`
 	Modalities []string       `yaml:"modalities"`
 	APIKeyEnv  string         `yaml:"api_key_env"`
+	Limits     map[string]any `yaml:"limits"`
 	Options    map[string]any `yaml:"options"`
 }
 

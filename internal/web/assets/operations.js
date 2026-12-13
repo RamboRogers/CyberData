@@ -39,11 +39,22 @@ const reasonTitles = {
   embed_rejected: 'Input rejected',
   dimension_mismatch: 'Embedding size changed',
   invalid_vector: 'Invalid embedding',
+  model_timeout: 'Model timed out',
+  model_busy: 'Vision queue full',
+  model_network: 'Connection failed',
+  model_rate_limit: 'Rate limit reached',
+  model_server: 'Model server error',
+  model_auth: 'Authentication failed',
+  model_rejected: 'Request rejected',
+  model_response: 'Invalid response',
+  model_truncated: 'Output limit reached',
+  model_policy: 'Destination blocked',
+  model_unavailable: 'No available model',
   file_changed: 'File changed',
   open_failed: 'File unavailable',
   root_unreadable: 'Folder unavailable',
 };
-const issueTitle = (code) => reasonTitles[code] || code.replaceAll('_', ' ');
+export const issueTitle = (code) => reasonTitles[code] || code.replaceAll('_', ' ');
 const reasons = {
   pdf_vlm_unavailable: 'Check the active vision model in Models & System, then retry.',
   pdf_vlm_permission: 'Check the folder’s selected preview permission for the active vision model.',
@@ -60,6 +71,17 @@ const reasons = {
   provider_offline: 'Model unavailable. Check the connection.',
   embed_rejected: 'Embedding model rejected this input.',
   invalid_vector: 'Model returned an invalid embedding.',
+  model_timeout: 'Check server load. If this persists, lower concurrency or increase the relevant timeout under Limits.',
+  model_busy: 'Timed out waiting for other images to finish. Retry later or review the simultaneous image limit for this endpoint.',
+  model_network: 'Check that the server is reachable from the computer running CyberData and that local network access is allowed.',
+  model_rate_limit: 'Wait before retrying. For images, try fewer simultaneous requests under Limits.',
+  model_server: 'The provider could not complete the request. Test the model after the service recovers.',
+  model_auth: 'Check the API key variable and model access. Restart CyberData after changing the service environment.',
+  model_rejected: 'Check the model ID, API format and supported inputs. Retry after correcting the request.',
+  model_response: 'The reply was empty or had an unexpected format. Test the model and check its compatibility with this task.',
+  model_truncated: 'Increase the output tokens for this task under Limits, then retry.',
+  model_policy: 'PDF page analysis needs a vision model on the local computer or a private network.',
+  model_unavailable: 'Test the primary and fallbacks in Models & System. Check folder access for each destination.',
   root_unreadable: 'Folder unavailable. Check access or reconnect the drive.',
   mount_changed: 'Drive changed. Reconnect the original drive.',
   file_changed: 'File changed during indexing. Scan the folder again.',
@@ -69,7 +91,7 @@ const reasons = {
   stopped: 'Stopped by user',
   paused: 'Indexing paused',
 };
-function explain(code) {
+export function explain(code) {
   if (!code) return '';
   if (code.startsWith('walk_errors:'))
     return `${code.split(':')[1]} entries could not be checked. Existing records retained.`;
@@ -211,6 +233,7 @@ export function operations({
       ? `<details class="job-cause" data-issue="${j.job_id}">
       <summary data-focus="reason-${j.job_id}">${esc(issueTitle(j.error_code))}</summary>
       <small>${esc(explain(j.error_code))}</small>
+      ${issue.startsWith('model_') ? `<small>Job ${esc(j.job_id)} · <button type="button" class="text-btn" data-go="system">Review models</button></small>` : ''}
     </details>`
       : '';
     return `<div class="operation-row job-row">

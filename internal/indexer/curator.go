@@ -6,9 +6,11 @@ package indexer
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/RamboRogers/cyberdata/internal/models"
 	"github.com/RamboRogers/cyberdata/internal/policy"
@@ -33,7 +35,7 @@ type folderGroup struct {
 
 type curationRun struct {
 	cancel  context.CancelFunc
-	pending bool
+	pending chan struct{}
 }
 
 // Never hold a folder's scan slot while waiting for model responses. Only
@@ -46,29 +48,49 @@ func (e *Engine) queueCuration(owner, scan context.Context, rootID string, rows 
 		return
 	}
 	if run := e.curations[rootID]; run != nil {
-		run.pending = true
+		select {
+		case run.pending <- struct{}{}:
+		default:
+		}
 		return
 	}
 	ctx, cancel := context.WithCancel(owner)
-	run := &curationRun{cancel: cancel}
+	run := &curationRun{cancel: cancel, pending: make(chan struct{}, 1)}
 	e.curations[rootID] = run
 	e.background.Go(func() {
 		defer cancel()
+		var prior curationRetries
 		for {
-			e.curate(ctx, rootID, rows)
+			next := e.curatePass(ctx, rootID, rows, prior)
 			e.mu.Lock()
 			if e.curations[rootID] != run {
 				e.mu.Unlock()
 				return
 			}
-			if !run.pending || ctx.Err() != nil {
+			if ctx.Err() != nil || (next.retryAt == 0 && len(run.pending) == 0) {
 				delete(e.curations, rootID)
 				e.mu.Unlock()
 				return
 			}
-			run.pending = false
-			rows = nil
 			e.mu.Unlock()
+			// Let local extraction proceed now. A changed folder wakes the
+			// curator early and rebuilds the payload from the live catalog.
+			var timer <-chan time.Time
+			if next.retryAt != 0 {
+				timer = time.After(time.Until(time.UnixMilli(next.retryAt)))
+			}
+			select {
+			case <-ctx.Done():
+				e.mu.Lock()
+				if e.curations[rootID] == run {
+					delete(e.curations, rootID)
+				}
+				e.mu.Unlock()
+				return
+			case <-run.pending:
+			case <-timer:
+			}
+			prior, rows = next, nil
 		}
 	})
 }
@@ -80,24 +102,36 @@ func (e *Engine) stopCurationLocked(rootID string) {
 	}
 }
 
-// A missing or unreachable curator must not prevent local previews.
-func (e *Engine) curate(ctx context.Context, rootID string, rows []int64) {
-	labels := make(map[int64]bool)
-	if err := e.planRoot(ctx, rootID, labels); err != nil && ctx.Err() == nil {
-		e.Logger.Warn("folder curation failed", "root_id", rootID, "err", err)
-	}
-	if ctx.Err() != nil {
-		return
-	}
-	if _, err := e.Store.QueuePreviews(ctx, rootID, labels, rows); err != nil && ctx.Err() == nil {
-		e.Logger.Warn("could not queue previews", "root_id", rootID, "err", err)
-	}
-	e.WakeWorkers()
+// Automatic retries keep only opaque batch keys and failure counters.
+// A new file set gets a new fingerprint and its own retry budget.
+type curationRetries struct {
+	batches map[string]*routeFailure
+	retryAt int64
 }
 
-func (e *Engine) planRoot(ctx context.Context, rootID string, labels map[int64]bool) error {
+func (e *Engine) curate(ctx context.Context, rootID string, rows []int64) {
+	e.curatePass(ctx, rootID, rows, curationRetries{})
+}
+
+// A missing or unreachable curator must not prevent local previews.
+func (e *Engine) curatePass(ctx context.Context, rootID string, rows []int64, prior curationRetries) curationRetries {
+	next := curationRetries{batches: make(map[string]*routeFailure)}
+	labels := make(map[int64]bool)
+	if err := e.planRoot(ctx, rootID, labels, prior, &next); err != nil && ctx.Err() == nil {
+		e.Logger.Warn("folder curation failed", "root_id", rootID, "err", err)
+	}
+	if ctx.Err() == nil {
+		if _, err := e.Store.QueuePreviews(ctx, rootID, labels, rows); err != nil && ctx.Err() == nil {
+			e.Logger.Warn("could not queue previews", "root_id", rootID, "err", err)
+		}
+		e.WakeWorkers()
+	}
+	return next
+}
+
+func (e *Engine) planRoot(ctx context.Context, rootID string, labels map[int64]bool, prior curationRetries, next *curationRetries) error {
 	root, err := e.Store.GetRoot(ctx, rootID)
-	if err != nil || !root.Enabled || root.RemovalPending {
+	if err != nil || !root.Enabled || root.RemovalPending || root.Health == "offline" {
 		return nil
 	}
 	settings, err := e.Store.GetSettings(ctx)
@@ -107,13 +141,9 @@ func (e *Engine) planRoot(ctx context.Context, rootID string, labels map[int64]b
 	if settings.SummarizerProfileRowID == nil {
 		return nil
 	}
-	profile, err := e.Store.GetModelProfile(ctx, *settings.SummarizerProfileRowID)
-	if err != nil || !profile.Approved {
-		return nil
-	}
-	grantPayload, hasGrant, err := e.Store.GetRootGrant(ctx, rootID, profile.ProfileRowID)
-	if err != nil || !hasGrant {
-		return nil
+	route, err := e.summarizers(ctx, rootID, false, false)
+	if err != nil || len(route.profiles) == 0 {
+		return err
 	}
 
 	exclusions, err := e.Store.ExclusionPaths(ctx, rootID)
@@ -149,11 +179,17 @@ func (e *Engine) planRoot(ctx context.Context, rootID string, labels map[int64]b
 		planByGroup[p.GroupID] = p
 	}
 
-	// Only ask the LLM for groups whose fingerprint or profile changed (no-op scan makes zero LLM calls!)
+	// A fallback's recommendation is reusable on a no-op scan. A different
+	// primary or a newly enabled preview policy changes what we ask it to do.
+	if len(route.profiles) > 1 {
+		for i := range groups {
+			groups[i].Fingerprint = store.HashString(fmt.Sprintf("%s|%d|%t", groups[i].Fingerprint, route.primary, route.canLabel))
+		}
+	}
 	var toAsk []folderGroup
 	for _, g := range groups {
 		if prev, ok := planByGroup[g.GroupID]; ok {
-			if prev.InputFingerprint == g.Fingerprint && prev.ProfileRowID == profile.ProfileRowID && prev.Recipe == curatorRecipeVersion {
+			if prev.InputFingerprint == g.Fingerprint && route.includes(prev.ProfileRowID) && prev.Recipe == curatorRecipeVersion {
 				continue
 			}
 		}
@@ -172,18 +208,46 @@ func (e *Engine) planRoot(ctx context.Context, rootID string, labels map[int64]b
 				end = len(toAsk)
 			}
 			chunk := toAsk[start:end]
-			if err := e.runCuratorLLM(ctx, rootID, *profile, settings.ConfigRevision, grantPayload, chunk); err != nil {
+			var key strings.Builder
+			for _, g := range chunk {
+				key.WriteString(g.Fingerprint)
+			}
+			var failures map[int64]store.ModelFailure
+			if old := prior.batches[key.String()]; old != nil {
+				failures = old.failures
+			}
+			err := e.tryRoute(ctx, route, failures, false, func(attempt context.Context, p store.ModelProfile) error {
+				attempt = models.WithRequest(attempt, models.RequestInfo{Stage: "curator", Attempt: failures[p.ProfileRowID].Attempts + 1})
+				current, err := e.Store.GetSettings(attempt)
+				if err != nil {
+					return err
+				}
+				if current.ConfigRevision != settings.ConfigRevision {
+					return store.ErrRevisionConflict
+				}
+				return e.runCuratorLLM(attempt, rootID, p, settings.ConfigRevision, route.canLabel, chunk)
+			})
+			if err == store.ErrRevisionConflict {
+				return nil
+			}
+			if err != nil {
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
-				// Graceful fallback: local heuristic plan if model is temporarily offline
-				e.Logger.Warn("curator model unreachable, applying safe local extract_titles fallback", "root_id", rootID, "err", err)
+				var failure *routeFailure
+				if errors.As(err, &failure) {
+					next.batches[key.String()] = failure
+					if failure.retryAt > 0 && (next.retryAt == 0 || failure.retryAt < next.retryAt) {
+						next.retryAt = failure.retryAt
+					}
+				}
+				// Retain local search until an eligible provider can help.
 				for _, g := range chunk {
 					act, reason := localHeuristicAction(g)
 					_ = e.Store.SaveCurationPlan(ctx, store.CurationPlan{
 						RootID:           rootID,
 						GroupID:          g.GroupID,
-						ProfileRowID:     profile.ProfileRowID,
+						ProfileRowID:     route.profiles[0].ProfileRowID,
 						ConfigRevision:   settings.ConfigRevision,
 						Recipe:           curatorRecipeVersion + "-offline",
 						InputFingerprint: g.Fingerprint,
@@ -195,7 +259,7 @@ func (e *Engine) planRoot(ctx context.Context, rootID string, labels map[int64]b
 		}
 	}
 
-	if grantPayload != "selected_content" {
+	if !route.canLabel {
 		return nil
 	}
 	plans, err := e.Store.ListCurationPlans(ctx, rootID)
@@ -207,7 +271,7 @@ func (e *Engine) planRoot(ctx context.Context, rootID string, labels map[int64]b
 	}
 	for _, g := range groups {
 		p := planByGroup[g.GroupID]
-		if p.Action != "label_selected" || p.ProfileRowID != profile.ProfileRowID || p.InputFingerprint != g.Fingerprint {
+		if p.Action != "label_selected" || !route.includes(p.ProfileRowID) || p.InputFingerprint != g.Fingerprint {
 			continue
 		}
 		for _, f := range g.Files[:min(len(g.Files), maxSamplesPerGroup)] {
@@ -217,9 +281,9 @@ func (e *Engine) planRoot(ctx context.Context, rootID string, labels map[int64]b
 	return nil
 }
 
-func (e *Engine) runCuratorLLM(ctx context.Context, rootID string, profile store.ModelProfile, cfgRev int64, grantPayload string, groups []folderGroup) error {
+func (e *Engine) runCuratorLLM(ctx context.Context, rootID string, profile store.ModelProfile, cfgRev int64, canLabel bool, groups []folderGroup) error {
 	payload := map[string]any{
-		"content_labeling_allowed": grantPayload == "selected_content",
+		"content_labeling_allowed": canLabel,
 		"groups":                   groups,
 	}
 	inputJSON, _ := json.Marshal(payload)
@@ -235,21 +299,9 @@ Rules:
 - Give a crisp, plain-language reason (under 180 chars) explaining WHY it helps search.
 - Return ONLY valid JSON matching: {"recommendations":[{"group_id":"...","action":"names_only|extract_titles|label_selected","reason":"..."}]}`
 
-	reply, err := e.Models.ChatComplete(ctx, profile, systemPrompt, string(inputJSON), nil, 3072)
+	recommendations, err := e.Models.Curate(ctx, profile, systemPrompt, string(inputJSON))
 	if err != nil {
 		return err
-	}
-
-	clean := models.ExtractJSONObject(reply)
-	var parsed struct {
-		Recommendations []struct {
-			GroupID string `json:"group_id"`
-			Action  string `json:"action"`
-			Reason  string `json:"reason"`
-		} `json:"recommendations"`
-	}
-	if err := json.Unmarshal([]byte(clean), &parsed); err != nil {
-		return fmt.Errorf("parse curator response: %w", err)
 	}
 
 	groupByID := map[string]folderGroup{}
@@ -258,7 +310,7 @@ Rules:
 	}
 
 	saved := map[string]bool{}
-	for _, rec := range parsed.Recommendations {
+	for _, rec := range recommendations {
 		g, ok := groupByID[rec.GroupID]
 		if !ok {
 			continue // ignore invented group IDs per TECH.md!
@@ -269,7 +321,7 @@ Rules:
 		default:
 			act = "extract_titles"
 		}
-		if act == "label_selected" && grantPayload != "selected_content" {
+		if act == "label_selected" && !canLabel {
 			act = "extract_titles"
 		}
 		reason := strings.TrimSpace(rec.Reason)

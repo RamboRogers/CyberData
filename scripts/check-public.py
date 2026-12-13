@@ -7,7 +7,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-ROOT_FILES = {"LICENSE", "NOTICE", "README.md", "THIRD_PARTY_NOTICES.md", "go.mod", "go.sum"}
+ROOT_FILES = {"LICENSE", "NOTICE", "README.md", "WHITEPAPER.md", "THIRD_PARTY_NOTICES.md", "go.mod", "go.sum"}
 # Keep local tools, private documents, signing inputs and build products out,
 # even when staged with git add -f. Review new asset types before shipping.
 ASSETS = {

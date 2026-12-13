@@ -428,91 +428,17 @@ func (s *Store) ListAuditEvents(ctx context.Context, limit int) ([]AuditEvent, e
 
 // --- Model Profiles & Embedding Generations ---
 
-func (s *Store) UpsertModelProfile(ctx context.Context, p ModelProfile, actor string) (ModelProfile, error) {
-	if p.Options == nil {
-		p.Options = map[string]any{}
-	}
-	optsBytes, err := json.Marshal(p.Options)
-	if err != nil {
-		return p, err
-	}
-	var rowID int64
-	var rev int64
-	_, err = s.UpdateSettings(ctx, 0, actor, "upsert_model_profile", p.ProfileID, func(tx *sql.Tx) error {
-		var maxRev sql.NullInt64
-		if err := tx.QueryRowContext(ctx, `
-			SELECT MAX(profile_revision) FROM model_profiles WHERE role = ? AND profile_id = ?
-		`, p.Role, p.ProfileID).Scan(&maxRev); err != nil {
-			return err
-		}
-		rev = 1
-		if maxRev.Valid {
-			rev = maxRev.Int64 + 1
-		}
-		approved := 0
-		if p.Approved {
-			approved = 1
-		}
-		res, err := tx.ExecContext(ctx, `
-			INSERT INTO model_profiles(role, profile_id, profile_revision, adapter, endpoint, model_id, model_revision, options_json, approved, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		`, p.Role, p.ProfileID, rev, p.Adapter, p.Endpoint, p.ModelID, nullableStr(p.ModelRevision), string(optsBytes), approved, NowMs())
-		if err != nil {
-			return err
-		}
-		rowID, err = res.LastInsertId()
-		return err
-	})
-	if err != nil {
-		return p, err
-	}
-	p.ProfileRowID = rowID
-	p.ProfileRevision = rev
-	return p, nil
-}
-
-func (s *Store) ActivateModelProfile(ctx context.Context, expectedRev int64, role string, profileRowID int64, actor string) (int64, error) {
-	return s.UpdateSettings(ctx, expectedRev, actor, "activate_"+role, fmt.Sprintf("profile:%d", profileRowID), func(tx *sql.Tx) error {
-		var dbRole string
-		var approved int
-		if err := tx.QueryRowContext(ctx, `SELECT role, approved FROM model_profiles WHERE profile_rowid = ?`, profileRowID).Scan(&dbRole, &approved); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return ErrNotFound
-			}
-			return err
-		}
-		if dbRole != role {
-			return fmt.Errorf("profile role mismatch: got %s, want %s", dbRole, role)
-		}
-		if approved != 1 {
-			return fmt.Errorf("profile %d is not approved", profileRowID)
-		}
-		col := "summarizer_profile_rowid"
-		if role == "embeddings" {
-			col = "embedding_target_profile_rowid"
-		}
-		if _, err := tx.ExecContext(ctx, fmt.Sprintf(`UPDATE settings SET %s = ? WHERE singleton = 1`, col), profileRowID); err != nil {
-			return err
-		}
-		// A new destination must never inherit permission to receive content
-		// from another model. Keep this profile's own per-root decisions.
-		_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO root_model_grants(root_id,profile_rowid,max_payload)
-			SELECT root_id, ?, 'names_metadata' FROM roots WHERE enabled AND NOT removal_pending`, profileRowID)
-		return err
-	})
-}
-
 func (s *Store) ListModelProfiles(ctx context.Context) ([]ModelProfile, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT profile_rowid, role, profile_id, profile_revision, adapter, endpoint, model_id, model_revision, options_json, approved, created_at
-		FROM model_profiles
+		FROM model_profiles WHERE approved
 		ORDER BY role, profile_id, profile_revision DESC
 	`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []ModelProfile
+	out := []ModelProfile{}
 	for rows.Next() {
 		p, err := scanProfile(rows)
 		if err != nil {
@@ -526,7 +452,7 @@ func (s *Store) ListModelProfiles(ctx context.Context) ([]ModelProfile, error) {
 func (s *Store) GetModelProfile(ctx context.Context, rowID int64) (*ModelProfile, error) {
 	row := s.db.QueryRowContext(ctx, `
 		SELECT profile_rowid, role, profile_id, profile_revision, adapter, endpoint, model_id, model_revision, options_json, approved, created_at
-		FROM model_profiles WHERE profile_rowid = ?
+		FROM model_profiles WHERE profile_rowid = ? AND approved
 	`, rowID)
 	p, err := scanProfile(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -541,7 +467,7 @@ func (s *Store) GetModelProfile(ctx context.Context, rowID int64) (*ModelProfile
 func (s *Store) GetLatestProfileByID(ctx context.Context, role, profileID string) (*ModelProfile, error) {
 	row := s.db.QueryRowContext(ctx, `
 		SELECT profile_rowid, role, profile_id, profile_revision, adapter, endpoint, model_id, model_revision, options_json, approved, created_at
-		FROM model_profiles WHERE role = ? AND profile_id = ?
+		FROM model_profiles WHERE role = ? AND profile_id = ? AND approved
 		ORDER BY profile_revision DESC LIMIT 1
 	`, role, profileID)
 	p, err := scanProfile(row)
@@ -581,20 +507,21 @@ func (s *Store) EnsureEmbeddingGeneration(ctx context.Context, profileRowID int6
 	defer s.mu.Unlock()
 
 	// A model selection can change while a dimension probe is in flight.
-	var target sql.NullInt64
-	if err := s.db.QueryRowContext(ctx, "SELECT embedding_target_profile_rowid FROM settings WHERE singleton = 1").Scan(&target); err != nil {
-		return EmbeddingGeneration{}, err
-	}
-	if target.Valid && target.Int64 != profileRowID {
+	var priority int
+	err := s.db.QueryRowContext(ctx, "SELECT priority FROM model_routes WHERE role='embeddings' AND profile_rowid=?", profileRowID).Scan(&priority)
+	if errors.Is(err, sql.ErrNoRows) {
 		return EmbeddingGeneration{}, ErrRevisionConflict
+	}
+	if err != nil {
+		return EmbeddingGeneration{}, err
 	}
 
 	var gen EmbeddingGeneration
 	var act sql.NullInt64
-	err := s.db.QueryRowContext(ctx, `
+	err = s.db.QueryRowContext(ctx, `
 		SELECT generation_id, profile_rowid, space_fingerprint, dimensions, filename_recipe, summary_recipe, query_recipe, normalization, state, created_at, activated_at
 		FROM embedding_generations
-		WHERE profile_rowid = ? AND space_fingerprint = ? AND dimensions = ? AND state IN ('serving', 'building')
+		WHERE profile_rowid = ? AND space_fingerprint = ? AND dimensions = ? AND state IN ('serving', 'building', 'retained')
 		ORDER BY generation_id DESC LIMIT 1
 	`, profileRowID, spaceFingerprint, dims).Scan(
 		&gen.GenerationID, &gen.ProfileRowID, &gen.SpaceFingerprint, &gen.Dimensions,
@@ -613,11 +540,13 @@ func (s *Store) EnsureEmbeddingGeneration(ctx context.Context, profileRowID int6
 	}
 
 	var servingCount int
-	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM embedding_generations WHERE state = 'serving'`).Scan(&servingCount)
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM embedding_generations WHERE state = 'serving'`).Scan(&servingCount); err != nil {
+		return gen, err
+	}
 	state := "building"
 	now := NowMs()
 	var actVal any = nil
-	if servingCount == 0 {
+	if servingCount == 0 && priority == 0 {
 		state = "serving"
 		actVal = now
 	}
@@ -647,28 +576,31 @@ func (s *Store) EnsureEmbeddingGeneration(ctx context.Context, profileRowID int6
 	return gen, nil
 }
 
-// Jobs from other selected profiles stay dormant. Selecting an earlier profile
-// can reuse its retained vectors without mixing document and query spaces.
-const targetGenerationID = `(SELECT generation_id FROM embedding_generations
-	WHERE profile_rowid = (SELECT embedding_target_profile_rowid FROM settings WHERE singleton = 1)
-	  AND state IN ('serving', 'building', 'retained')
-	ORDER BY (state = 'serving') DESC, generation_id DESC LIMIT 1)`
-
-func (s *Store) GetTargetGeneration(ctx context.Context) (*EmbeddingGeneration, error) {
-	return s.getGeneration(ctx, "generation_id = "+targetGenerationID)
+// A profile is eligible for new work only while selected. A saved model
+// keeps its previous vectors but must never receive queries or documents.
+func (s *Store) EmbeddingTarget(ctx context.Context, profileID int64) (*EmbeddingGeneration, error) {
+	var id sql.NullInt64
+	err := s.db.QueryRowContext(ctx, "SELECT generation_id FROM embedding_targets WHERE profile_rowid=?", profileID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrRevisionConflict
+	}
+	if err != nil || !id.Valid {
+		return nil, err
+	}
+	return s.getGeneration(ctx, "generation_id = ?", id.Int64)
 }
 
 func (s *Store) GetServingGeneration(ctx context.Context) (*EmbeddingGeneration, error) {
 	return s.getGeneration(ctx, "state = 'serving'")
 }
 
-func (s *Store) getGeneration(ctx context.Context, where string) (*EmbeddingGeneration, error) {
+func (s *Store) getGeneration(ctx context.Context, where string, args ...any) (*EmbeddingGeneration, error) {
 	var gen EmbeddingGeneration
 	var act sql.NullInt64
 	err := s.db.QueryRowContext(ctx, `
 		SELECT generation_id, profile_rowid, space_fingerprint, dimensions, filename_recipe, summary_recipe, query_recipe, normalization, state, created_at, activated_at
 		FROM embedding_generations WHERE `+where+` LIMIT 1
-	`).Scan(
+	`, args...).Scan(
 		&gen.GenerationID, &gen.ProfileRowID, &gen.SpaceFingerprint, &gen.Dimensions,
 		&gen.FilenameRecipe, &gen.SummaryRecipe, &gen.QueryRecipe, &gen.Normalization,
 		&gen.State, &gen.CreatedAt, &act,
@@ -700,7 +632,7 @@ func (s *Store) ActivateGeneration(ctx context.Context, genID int64) error {
 	err = tx.QueryRowContext(ctx, `
 		SELECT EXISTS (
 			SELECT 1 FROM embedding_generations eg WHERE eg.generation_id = ?
-			AND eg.generation_id = `+targetGenerationID+`
+			AND eg.generation_id IN (SELECT generation_id FROM embedding_targets)
 			AND (SELECT indexing_paused FROM settings WHERE singleton = 1) = 0
 			AND NOT EXISTS (
 				SELECT 1 FROM files f JOIN roots r ON r.root_id = f.root_id
@@ -715,10 +647,23 @@ func (s *Store) ActivateGeneration(ctx context.Context, genID int64) error {
 	if err != nil || !ready {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE embedding_generations SET state = 'retained' WHERE state = 'serving' AND generation_id <> ?`, genID); err != nil {
+	// A ready secondary stays warm without displacing the primary. If
+	// the primary never came online, show the best ready secondary in status.
+	var promote bool
+	if err := tx.QueryRowContext(ctx, `SELECT priority=0 OR NOT EXISTS (
+		SELECT 1 FROM embedding_targets t JOIN embedding_generations e USING(generation_id)
+		WHERE e.state='serving' AND t.priority < current.priority
+	) FROM embedding_targets current WHERE current.generation_id=?`, genID).Scan(&promote); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE embedding_generations SET state = 'serving', activated_at = ? WHERE generation_id = ?`, NowMs(), genID); err != nil {
+	state := "retained"
+	if promote {
+		state = "serving"
+		if _, err := tx.ExecContext(ctx, `UPDATE embedding_generations SET state = 'retained' WHERE state = 'serving' AND generation_id <> ?`, genID); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE embedding_generations SET state = ?, activated_at = ? WHERE generation_id = ?`, state, NowMs(), genID); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -727,20 +672,20 @@ func (s *Store) ActivateGeneration(ctx context.Context, genID int64) error {
 // --- Roots, Exclusions, Grants, Overrides, Plans ---
 
 func (s *Store) AddRoot(ctx context.Context, rootID, absPath, label, mountID string, actor string) (Root, error) {
-	return s.addRoot(ctx, rootID, absPath, label, mountID, actor, false, "")
+	return s.addRoot(ctx, 0, rootID, absPath, label, mountID, actor, false, "")
 }
 
 // Add the root and its access policy together so a concurrent scheduled
 // scan cannot see a partially configured folder.
-func (s *Store) AddWatchedRoot(ctx context.Context, path, label string, namesOnly, allowContent bool, actor string) (Root, error) {
+func (s *Store) AddWatchedRoot(ctx context.Context, expectedRev int64, path, label string, namesOnly, allowContent bool, actor string) (Root, error) {
 	payload := "names_metadata"
 	if allowContent && !namesOnly {
 		payload = "selected_content"
 	}
-	return s.addRoot(ctx, "", path, label, "", actor, namesOnly, payload)
+	return s.addRoot(ctx, expectedRev, "", path, label, "", actor, namesOnly, payload)
 }
 
-func (s *Store) addRoot(ctx context.Context, rootID, absPath, label, mountID, actor string, namesOnly bool, payload string) (Root, error) {
+func (s *Store) addRoot(ctx context.Context, expectedRev int64, rootID, absPath, label, mountID, actor string, namesOnly bool, payload string) (Root, error) {
 	if err := policy.ValidateRootPath(absPath); err != nil {
 		return Root{}, err
 	}
@@ -778,7 +723,7 @@ func (s *Store) addRoot(ctx context.Context, rootID, absPath, label, mountID, ac
 		}
 	}
 
-	_, err = s.UpdateSettings(ctx, 0, actor, "add_root", rootID, func(tx *sql.Tx) error {
+	_, err = s.UpdateSettings(ctx, expectedRev, actor, "add_root", rootID, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `
 			INSERT INTO roots(root_id, absolute_path, label, enabled, health, mount_identity, removal_pending)
 			VALUES (?, ?, ?, 1, 'ready', ?, 0)
@@ -793,9 +738,7 @@ func (s *Store) addRoot(ctx context.Context, rootID, absPath, label, mountID, ac
 		}
 		if payload != "" {
 			_, err = tx.ExecContext(ctx, `INSERT INTO root_model_grants(root_id,profile_rowid,max_payload)
-			    SELECT ?,p.profile_rowid,? FROM model_profiles p JOIN settings s
-			    ON p.profile_rowid IN (s.summarizer_profile_rowid,s.embedding_target_profile_rowid)
-			    WHERE p.approved`, rootID, payload)
+			    SELECT ?,profile_rowid,? FROM model_routes`, rootID, payload)
 		}
 		return err
 	})
@@ -1058,7 +1001,7 @@ func (s *Store) CleanupExclusion(ctx context.Context, ex RootExclusion) (int, er
 	return deleted, err
 }
 
-// A nonzero profile selects one active destination. Legacy requests apply to both.
+// A nonzero profile selects one active destination. Legacy requests apply to all selected models.
 // A full revocation also clears dormant grants so switching back is safe.
 func (s *Store) SetActiveGrants(ctx context.Context, rootID string, profileID int64, allow bool, actor string) error {
 	payload := "names_metadata"
@@ -1072,9 +1015,8 @@ func (s *Store) SetActiveGrants(ctx context.Context, rootID string, profileID in
 			}
 		}
 		res, err := tx.ExecContext(ctx, `INSERT INTO root_model_grants(root_id,profile_rowid,max_payload)
-			SELECT ?,p.profile_rowid,? FROM model_profiles p JOIN settings s
-			  ON p.profile_rowid IN (s.summarizer_profile_rowid,s.embedding_target_profile_rowid)
-			WHERE p.approved AND (?=0 OR p.profile_rowid=?)
+			SELECT ?,profile_rowid,? FROM model_routes
+			WHERE ?=0 OR profile_rowid=?
 			ON CONFLICT(root_id,profile_rowid) DO UPDATE SET max_payload=excluded.max_payload`, rootID, payload, profileID, profileID)
 		if err != nil {
 			return err
@@ -1192,6 +1134,7 @@ func (s *Store) ListCurationOverrides(ctx context.Context, rootID string) ([]Cur
 	return out, rows.Err()
 }
 
+// A delayed model response must not undo a newer grant or routing change.
 func (s *Store) SaveCurationPlan(ctx context.Context, plan CurationPlan) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1203,7 +1146,7 @@ func (s *Store) SaveCurationPlan(ctx context.Context, plan CurationPlan) error {
 	}
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO curation_plans(root_id, group_id, profile_rowid, config_revision, recipe, input_fingerprint, action, reason)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE (SELECT config_revision FROM settings WHERE singleton=1)=?
 		ON CONFLICT(root_id, group_id) DO UPDATE SET
 			profile_rowid = excluded.profile_rowid,
 			config_revision = excluded.config_revision,
@@ -1211,7 +1154,7 @@ func (s *Store) SaveCurationPlan(ctx context.Context, plan CurationPlan) error {
 			input_fingerprint = excluded.input_fingerprint,
 			action = excluded.action,
 			reason = excluded.reason
-	`, plan.RootID, plan.GroupID, plan.ProfileRowID, plan.ConfigRevision, plan.Recipe, plan.InputFingerprint, plan.Action, plan.Reason)
+	`, plan.RootID, plan.GroupID, plan.ProfileRowID, plan.ConfigRevision, plan.Recipe, plan.InputFingerprint, plan.Action, plan.Reason, plan.ConfigRevision)
 	return err
 }
 
@@ -1559,9 +1502,9 @@ func (s *Store) savePreview(ctx context.Context, fileRowID, fileRev int64, sampl
 			return ErrRevisionConflict
 		}
 		if analysis != nil {
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM root_model_grants g JOIN files f ON f.root_id=g.root_id
-			    JOIN settings s ON s.summarizer_profile_rowid=g.profile_rowid JOIN model_profiles p ON p.profile_rowid=g.profile_rowid
-			    WHERE f.file_rowid=? AND g.profile_rowid=? AND g.max_payload='selected_content' AND p.approved)`, fileRowID, analysis.ProfileRowID).Scan(&valid); err != nil {
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM files f
+			    JOIN (`+previewRoutes+`) p ON p.root_id=f.root_id
+			    WHERE f.file_rowid=? AND p.vision_id=?)`, fileRowID, analysis.ProfileRowID).Scan(&valid); err != nil {
 				return err
 			}
 			if !valid || analysis.FileRowID != fileRowID || analysis.FileRevision != fileRev {
@@ -2372,77 +2315,41 @@ func (s *Store) SearchLexical(ctx context.Context, rawQuery string, filter Searc
 	return out, nil
 }
 
-// LoadVectorCandidates loads authorized, policy-filtered dual-vector blobs for the given generation.
-func (s *Store) LoadVectorCandidates(ctx context.Context, genID int64, embProfileRowID int64, filter SearchFilter) ([]VectorCandidate, error) {
-	exMap, err := s.allExclusionsMap(ctx)
-	if err != nil {
-		return nil, err
-	}
-	grants, err := s.ListRootGrants(ctx, "")
-	if err != nil {
-		return nil, err
-	}
-	grantByRoot := map[string]string{}
-	for _, g := range grants {
-		if g.ProfileRowID == embProfileRowID {
-			grantByRoot[g.RootID] = g.MaxPayload
-		}
-	}
-	ovList, err := s.ListCurationOverrides(ctx, "")
-	if err != nil {
-		return nil, err
-	}
-	ovByRoot := map[string][]string{}
-	for _, ov := range ovList {
-		ovByRoot[ov.RootID] = append(ovByRoot[ov.RootID], ov.RelativeFolder)
-	}
-
+// Check eligibility before sending the query, then apply the same live
+// policy when loading the result. Never retain a set of authorized vectors
+// across a slow model call or query a profile with no data in scope.
+func vectorScope(genID, profileID int64, filter SearchFilter) (string, []any) {
 	where, args := buildFilterWhere(filter)
-	qArgs := append([]any{genID, genID}, args...)
-	q := fmt.Sprintf(`
-		SELECT f.file_rowid, f.file_id, f.root_id, f.relative_path,
-		       fv.filename_vector_f32le, sv.summary_vector_f32le
-		FROM files f
-		JOIN roots r ON r.root_id = f.root_id
-		LEFT JOIN filename_vectors fv ON fv.file_rowid = f.file_rowid AND fv.file_revision = f.file_revision AND fv.generation_id = ?
-		LEFT JOIN summary_vectors sv ON sv.file_rowid = f.file_rowid AND sv.file_revision = f.file_revision AND sv.generation_id = ?
-		WHERE (fv.filename_vector_f32le IS NOT NULL OR sv.summary_vector_f32le IS NOT NULL)
-		  AND %s
-	`, where)
+	return `
+		FROM files f JOIN roots r ON r.root_id=f.root_id
+		JOIN root_model_grants g ON g.root_id=f.root_id AND g.profile_rowid=?
+		JOIN embedding_targets t ON t.profile_rowid=g.profile_rowid AND t.generation_id=?
+		LEFT JOIN filename_vectors fv ON fv.file_rowid=f.file_rowid AND fv.file_revision=f.file_revision AND fv.generation_id=t.generation_id
+		LEFT JOIN summary_vectors sv ON sv.file_rowid=f.file_rowid AND sv.file_revision=f.file_revision AND sv.generation_id=t.generation_id
+			AND g.max_payload='selected_content'
+		WHERE (fv.file_rowid IS NOT NULL OR sv.file_rowid IS NOT NULL)
+			AND ` + jobFilePolicy + ` AND ` + where, append([]any{profileID, genID}, args...)
+}
 
-	rows, err := s.db.QueryContext(ctx, q, qArgs...)
+func (s *Store) HasVectorCandidates(ctx context.Context, genID, profileID int64, filter SearchFilter) (bool, error) {
+	scope, args := vectorScope(genID, profileID, filter)
+	var found bool
+	err := s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 "+scope+")", args...).Scan(&found)
+	return found, err
+}
+
+func (s *Store) LoadVectorCandidates(ctx context.Context, genID, profileID int64, filter SearchFilter) ([]VectorCandidate, error) {
+	scope, args := vectorScope(genID, profileID, filter)
+	rows, err := s.db.QueryContext(ctx, `SELECT f.file_rowid, f.file_id, fv.filename_vector_f32le, sv.summary_vector_f32le`+scope, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-
 	var out []VectorCandidate
 	for rows.Next() {
 		var c VectorCandidate
-		var rootID, relPath string
-		var fnBlob, sumBlob []byte
-		if err := rows.Scan(&c.FileRowID, &c.FileID, &rootID, &relPath, &fnBlob, &sumBlob); err != nil {
+		if err := rows.Scan(&c.FileRowID, &c.FileID, &c.FilenameBlob, &c.SummaryBlob); err != nil {
 			return nil, err
-		}
-		if policy.IsExcluded(relPath, exMap[rootID]) {
-			continue
-		}
-		// Enforce live grant & names-only override on vector disclosure
-		grant := grantByRoot[rootID]
-		if grant == "" {
-			continue
-		}
-		if policy.IsNamesOnlyOverridden(relPath, ovByRoot[rootID]) {
-			continue
-		}
-		if len(fnBlob) > 0 {
-			c.FilenameBlob = append([]byte(nil), fnBlob...)
-		}
-		if grant == "selected_content" && len(sumBlob) > 0 {
-			c.SummaryBlob = append([]byte(nil), sumBlob...)
-		}
-		if len(c.FilenameBlob) == 0 && len(c.SummaryBlob) == 0 {
-			continue
 		}
 		out = append(out, c)
 	}

@@ -49,6 +49,21 @@ func TestPagePermissionIsPinnedToFolderProfileAndRevision(t *testing.T) {
 		t.Fatal("stale profile")
 	}
 	req.ProfileID--
+	// A text-only primary can use a separately permitted vision fallback.
+	text, err := s.Store.UpsertModelProfile(ctx, store.ModelProfile{Role: "summarizer", ProfileID: "text", Adapter: "openai_chat", Endpoint: "http://localhost:8000", ModelID: "text", Approved: true}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetModelChain(ctx, 0, "summarizer", []int64{text.ProfileRowID, p.ProfileRowID}, "test"); err != nil {
+		t.Fatal(err)
+	}
+	det, err := s.InspectFile(ctx, f.FileID, nil)
+	if err != nil || !det.CanSummarize || det.VisionProfileID != p.ProfileRowID {
+		t.Fatal("missing eligible vision fallback", det, err)
+	}
+	if _, model, err := s.pdfAccess(ctx, f.FileID, req); err != nil || model.ProfileRowID != p.ProfileRowID {
+		t.Fatal("approved vision fallback", err)
+	}
 	if err := s.SetFolderNamesOnly(ctx, "r", "", true, "test"); err != nil {
 		t.Fatal(err)
 	}

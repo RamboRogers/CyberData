@@ -24,8 +24,8 @@ const pdfExtractionFailure = `j.state = 'dead' AND j.error_code IN
 const pdfRepairKey = "extract_titles:pdf-refresh-v2"
 
 // Keep the repair count and action on the same set of documents.
-// A previous AI request is reusable only for its original, still-approved
-// destination. A newly selected model cannot inherit an older request.
+// A previous AI request is reusable only with the same primary. Each
+// attempted destination must have its own current folder grant.
 const pdfCandidates = `
 	WITH documents AS (
 		SELECT f.file_rowid, f.file_revision, f.index_state,
@@ -33,11 +33,8 @@ const pdfCandidates = `
 			sa.method IN ('pdf_vlm','pdf_vlm_mixed') AS vlm,
 			sa.method IN ('pdf_ocr','pdf_mixed') AS legacy_ocr,
 			(sa.method = 'pdf_text_v2' AND json_type(f.facts_json,'$.needs_vision') = 'true') AS needs_vision,
-			CASE WHEN p.approved AND g.max_payload = 'selected_content'
-				AND json_type(p.options_json,'$.modalities') = 'array'
-				AND EXISTS (SELECT 1 FROM json_each(p.options_json,'$.modalities') WHERE value = 'image' COLLATE NOCASE)
-				THEN 'pdf_vlm:p' || p.profile_rowid END AS vlm_key,
-			COUNT(*) FILTER (WHERE j.pipeline_key = 'pdf_vlm:p' || p.profile_rowid) AS vlm_tried,
+			CASE WHEN p.vision THEN 'pdf_vlm:p' || p.primary_id END AS vlm_key,
+			COUNT(*) FILTER (WHERE j.pipeline_key = 'pdf_vlm:p' || p.primary_id) AS vlm_tried,
 			(sa.method = 'pdf_text' AND sa.sample_tokens = 0
 				AND json_type(f.facts_json,'$.ocr_pages') IS NULL) AS legacy_empty,
 			sa.file_rowid IS NULL AS no_sample,
@@ -49,18 +46,16 @@ const pdfCandidates = `
 			COUNT(*) FILTER (WHERE j.pipeline_key = '` + pdfRepairKey + `') AS already_tried,
 			COALESCE(
 				MIN(j.job_id) FILTER (WHERE ` + pdfExtractionFailure + `
-					AND g.max_payload = 'selected_content' AND p.approved
-					AND j.pipeline_key IN ('label_selected:p' || p.profile_rowid,
-						'label_selected:p' || p.profile_rowid || ':manual')),
+					AND p.primary_id IS NOT NULL
+					AND j.pipeline_key IN ('label_selected:p' || p.primary_id,
+						'label_selected:p' || p.primary_id || ':manual')),
 				MIN(j.job_id) FILTER (WHERE ` + pdfExtractionFailure + `
 					AND j.pipeline_key GLOB 'extract_titles:*')
 			) AS retry_id
 		FROM files f JOIN roots r ON r.root_id = f.root_id
 		LEFT JOIN samples sa ON sa.file_rowid = f.file_rowid AND sa.file_revision = f.file_revision
 		LEFT JOIN index_jobs j ON j.file_rowid = f.file_rowid AND j.file_revision = f.file_revision AND j.kind = 'refresh_file'
-		LEFT JOIN model_profiles p ON p.role = 'summarizer'
-			AND p.profile_rowid = (SELECT summarizer_profile_rowid FROM settings WHERE singleton = 1)
-		LEFT JOIN root_model_grants g ON g.root_id = f.root_id AND g.profile_rowid = p.profile_rowid
+		LEFT JOIN (` + previewRoots + `) p ON p.root_id = f.root_id
 		WHERE (f.file_family = 'pdf' OR sa.method IN ('pdf_ocr','pdf_mixed','pdf_text_v2','pdf_vlm','pdf_vlm_mixed')) AND r.health IN ('ready','degraded') AND ` + jobFilePolicy + `
 		GROUP BY f.file_rowid
 	), candidates AS (
@@ -83,9 +78,9 @@ func (s *Store) PDFStats(ctx context.Context) (PDFStats, error) {
 	return stats, err
 }
 
-// QueueVLMRefresh pins a replacement to the approved profile for this
-// folder and revision. The old sample remains searchable until replaced.
-// Failed or cancelled replacements must be retried explicitly in Activity.
+// QueueVLMRefresh pins a replacement to the selected primary and revision.
+// Eligible vision fallbacks may retry the entire document while the old
+// sample stays searchable. Retry failed or cancelled jobs in Activity.
 func (s *Store) QueueVLMRefresh(ctx context.Context, profileID int64) (int64, error) {
 	if profileID <= 0 {
 		return 0, ErrRevisionConflict

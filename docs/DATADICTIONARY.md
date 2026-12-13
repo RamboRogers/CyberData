@@ -33,12 +33,16 @@ The index is a derived catalog, not a copy of the filesystem. A file may be sear
 | `files` | Current inventory; public ID and revision, unique `(root_id, relative_path)`, canonical host `absolute_path`, `filename`, extension without dot, `mime_type`, `file_family`, size, freshness, state, and extracted type-specific facts. Filename and relative path keep original spelling. |
 | `samples` | At most one retained sample record per current file revision: method, structured ranges, tokens and whether estimated, actual source bytes read, truncation, extractor version, and sample fingerprint. `sample_text` is optional and off by default. |
 | `summaries` | At most one current model-generated description per sample, with optional keywords/topics/entities, immutable profile provenance, prompt version, input fingerprint, and update time. Replaced atomically on successful refresh. |
-| `model_profiles` | Versioned summarizer and embedding adapter settings; immutable model ID, optional provider revision, endpoint, capabilities/options, and approval state. Credentials are resolved separately; no keys or tokens in these rows. |
-| `settings` | Singleton control record with `config_revision`, schedule, pause flag, active summarizer, and target embedding profile. The target embedding profile can differ from the profile of the generation currently serving queries. |
+| `model_profiles` | Versioned summarizer and embedding settings with model ID, optional provider revision, endpoint, capabilities and approval state. An API key reference names a service environment variable. Deletion clears approval, endpoint and options while preserving identity for summary attribution. |
+| `settings` | Singleton record with `config_revision`, schedule, pause flag and primary IDs for both roles. A null primary disables that role. |
+| `model_fallbacks` | One row per fallback with a positive priority within its role. Priority 1 is the first fallback. |
+| `model_routes` | View of selected, approved profiles. Order by role and priority for the active list, with each primary at priority 0. Saved profiles are absent. |
 | `embedding_generations` | One row per compatible vector space; pinned profile, dimensions, filename, summary and query recipes, normalization, and lifecycle. At most one `serving` generation. |
+| `embedding_targets` | View of each selected embedding profile, its priority and its own generation ID. The ID is null until the first generation exists. |
 | `filename_vectors.filename_vector_f32le` | Normalized embedding of the filename plus bounded, root-relative parent context. One row per eligible current file and generation, even with no sample or summary. References the inventory revision directly. |
 | `summary_vectors.summary_vector_f32le` | Independent normalized embedding of the actual current `summaries.content_summary`. One row per eligible summary and generation. Absence of a summary means no row, not a zero vector or a copy of the filename vector. |
 | `index_jobs` | Persistent queue keyed by file, revision, job kind, and pipeline key; attempts, eligibility time, lease, redacted error code, and terminal state. |
+| `job_model_failures` | Per-job, per-profile count of failed attempts, redacted error code and next retry time in UTC milliseconds. A zero `retry_at` skips that destination for the rest of this job run. |
 | `config_audit` | Actor identifier, action, target identifier, configuration revision, and timestamp. Never include endpoint credentials, raw prompts, or file content. |
 | `files_fts` | Derived FTS5 projection using the same rowid as `files`. Filename, relative path, title, flattened useful terms, summary, and optional sampled text. Not an authority for availability or access. |
 
@@ -208,6 +212,23 @@ CREATE TABLE settings (
     embedding_target_profile_rowid INTEGER REFERENCES model_profiles
 ) STRICT;
 
+CREATE TABLE model_fallbacks (
+    role TEXT NOT NULL CHECK (role IN ('summarizer', 'embeddings')),
+    priority INTEGER NOT NULL CHECK (priority > 0),
+    profile_rowid INTEGER NOT NULL UNIQUE REFERENCES model_profiles,
+    PRIMARY KEY (role, priority)
+) STRICT;
+
+CREATE VIEW model_routes AS
+    SELECT p.role, p.profile_rowid, 0 AS priority
+    FROM settings s JOIN model_profiles p
+        ON p.profile_rowid IN (s.summarizer_profile_rowid, s.embedding_target_profile_rowid)
+    WHERE p.approved
+    UNION ALL
+    SELECT f.role, f.profile_rowid, f.priority
+    FROM model_fallbacks f JOIN model_profiles p USING (role, profile_rowid)
+    WHERE p.approved;
+
 CREATE TABLE summaries (
     file_rowid INTEGER PRIMARY KEY,
     file_revision INTEGER NOT NULL,
@@ -236,6 +257,14 @@ CREATE TABLE embedding_generations (
     UNIQUE (generation_id, dimensions)
 ) STRICT;
 CREATE UNIQUE INDEX one_serving_generation ON embedding_generations(state) WHERE state = 'serving';
+
+CREATE VIEW embedding_targets AS
+    SELECT m.profile_rowid, m.priority, (
+        SELECT e.generation_id FROM embedding_generations e
+        WHERE e.profile_rowid = m.profile_rowid AND e.state IN ('serving','building','retained')
+        ORDER BY (e.state = 'serving') DESC, e.generation_id DESC LIMIT 1
+    ) AS generation_id
+    FROM model_routes m WHERE m.role = 'embeddings';
 
 CREATE TABLE filename_vectors (
     file_rowid INTEGER NOT NULL,
@@ -295,6 +324,33 @@ CREATE TABLE index_jobs (
 ) STRICT;
 CREATE INDEX index_jobs_runnable ON index_jobs(state, run_after, job_id);
 
+-- Only queued or leased jobs need per-destination retry history. A zero
+-- retry_at permanently skips that destination for this run of the job.
+CREATE TABLE job_model_failures (
+    job_id INTEGER NOT NULL REFERENCES index_jobs ON DELETE CASCADE,
+    profile_rowid INTEGER NOT NULL REFERENCES model_profiles ON DELETE CASCADE,
+    attempts INTEGER NOT NULL CHECK (attempts >= 0),
+    error_code TEXT NOT NULL,
+    retry_at INTEGER NOT NULL CHECK (retry_at >= 0),
+    PRIMARY KEY (job_id, profile_rowid)
+) STRICT;
+
+-- Recovering an interrupted lease refunds that lease's attempt, but must
+-- preserve earlier failures. A new run gets a fresh retry budget.
+CREATE TRIGGER clear_job_model_failures AFTER UPDATE OF state, attempts ON index_jobs
+WHEN NEW.state IN ('done', 'dead', 'superseded')
+    OR (NEW.state = 'queued' AND OLD.state <> 'leased' AND NEW.attempts = 0) BEGIN
+    DELETE FROM job_model_failures WHERE job_id = NEW.job_id;
+END;
+
+-- Retry now advances outstanding deadlines without reviving rejected input.
+CREATE TRIGGER advance_job_model_retries AFTER UPDATE OF run_after ON index_jobs
+WHEN OLD.state = 'queued' AND NEW.state = 'queued' AND NEW.attempts > 0
+    AND NEW.run_after < OLD.run_after AND NEW.error_code IS NULL BEGIN
+    UPDATE job_model_failures SET retry_at = NEW.run_after
+    WHERE job_id = NEW.job_id AND retry_at > NEW.run_after;
+END;
+
 CREATE TABLE config_audit (
     audit_id INTEGER PRIMARY KEY,
     config_revision INTEGER NOT NULL CHECK (config_revision > 0),
@@ -321,6 +377,14 @@ END;
 3. **Separate lexical and vector availability.** Rewrite the FTS projection in the same transaction as a change to its source data, keyed by `file_rowid`. Store no sampled text in FTS when local sample retention is off. Re-derive a bounded sample on demand when needed; never silently reuse evidence from a different revision.
 4. **Compare only compatible vectors.** Validate finite values and nonzero norm before normalizing. Pin the model identity/revision, adapter/input modes, both field recipes, query recipe, dimensions and normalization to one generation. In Go, check each worker's field-specific input hash against current input before publishing, even for an unchanged file revision. Keep separate coverage denominators for eligible filenames and eligible existing summaries; do not delay a switch for summaries that should never exist. The SQL BLOB checks enforce size, not floating-point validity.
 5. **Settings are versioned.** Validate role, approval, ranges, timezone, path and endpoint policy in Go. Apply an operator update only if the expected `config_revision` still matches, then write its audit event in the same transaction. Root exclusion changes use opaque exclusion IDs in audit records, not folder names. Resume pending subtree cleanup on restart and do not remove a rule while cleanup is pending. History retention is bounded; never retain credentials in an indexed, audit, or error field.
+
+### Model lifecycle
+
+The service validates each ordered list in one transaction. Every profile must be approved, match the role and appear at most once. A new destination starts with `names_metadata` on existing roots. Reordering preserves the grants attached to each profile revision. Removing a fallback leaves its connection saved. Deleting a profile removes its grants, dependent curation plans, embedding jobs and vectors. The model identity remains available for previously generated summaries. Retained generation IDs prevent old work from addressing a new model.
+
+The `limits` object in `model_profiles.options_json` contains optional [operational overrides](GUIDE.md#model-limits). Updating it preserves the rest of the profile. Request diagnostics stay in memory.
+
+For queued jobs with fallbacks, `job_model_failures` preserves each destination’s retry budget across restarts and interrupted leases. The job’s total attempts can exceed any single profile’s limit. **Retry now** brings pending deadlines forward while preserving permanent skips. Completion, terminal failure, cancellation or a fresh run clears this history.
 
 ### Curation lifecycle
 

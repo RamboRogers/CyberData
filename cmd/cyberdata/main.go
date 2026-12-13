@@ -115,6 +115,7 @@ func runServe(args []string) error {
 	defer listener.Close()
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	slog.SetDefault(logger)
 
 	dbPath := filepath.Join(cfg.StateDir, "cyberdata.db")
 	st, err := store.Open(dbPath)

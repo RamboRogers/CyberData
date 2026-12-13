@@ -367,12 +367,44 @@
         <header class="view-header">
           <div>
             <h1>Models &amp; System</h1>
-            <p class="view-subtitle">Manage model connections and review changes to your index.</p>
+            <p class="view-subtitle">Choose a primary and fallbacks. Keyword search works without models.</p>
           </div>
           <div class="header-actions">
-            <button type="button" class="btn btn-primary" id="btn-add-model"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>Add model profile</button>
+            <button type="button" class="btn btn-primary" id="btn-add-model" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>Add model</button>
           </div>
         </header>
+
+        <div id="models-list" class="models-list"><p class="muted-text">Loading models…</p></div>
+        <p class="model-access">
+          Active models can receive filenames and metadata. Allow previews and summaries separately for each model in
+          <button type="button" class="text-btn" data-go="folders">Folders</button>.
+        </p>
+
+        <details class="panel" id="model-diagnostics">
+          <summary class="panel-head curator-head">
+            <h2>Model diagnostics</h2>
+            <span class="muted-text" id="model-request-count"></span>
+          </summary>
+          <div class="diagnostics-head">
+            <p class="panel-note">Last 40 chat and vision requests since startup. No prompts, images or replies are shown.</p>
+            <label class="checkbox-row"><input type="checkbox" id="model-errors-only">Errors only</label>
+          </div>
+          <div class="audit-table-wrap" role="region" tabindex="0" aria-label="Recent model requests">
+            <table class="audit-table">
+              <thead>
+                <tr>
+                  <th>Local time</th>
+                  <th>Model</th>
+                  <th>Task</th>
+                  <th>Result</th>
+                  <th>Elapsed</th>
+                  <th>Tokens<br>In / out</th>
+                </tr>
+              </thead>
+              <tbody id="model-requests"></tbody>
+            </table>
+          </div>
+        </details>
 
         <div class="telemetry-strip" id="telemetry-strip">
           <div class="tel-item">
@@ -397,26 +429,17 @@
           </div>
         </div>
 
-        <div class="system-grid">
-          <div class="panel">
-            <div class="panel-head">
-              <h2>Model profiles</h2>
-              <span class="mono muted-text" id="sys-config-rev">rev 1</span>
-            </div>
-            <div id="models-list" class="models-list"><p class="muted-text">Loading profiles…</p></div>
-          </div>
-
-          <div class="panel">
-            <div class="panel-head"><h2>Service status</h2><button class="text-btn" data-go="activity">View activity</button></div>
-            <div id="system-health"></div>
-            <div class="schedule-summary"><span id="system-next"></span><button class="text-btn" data-go="schedules">Schedules</button></div>
-          </div>
+        <div class="panel">
+          <div class="panel-head"><h2>Service status</h2><button class="text-btn" data-go="activity">View activity</button></div>
+          <div id="system-health"></div>
+          <div class="schedule-summary"><span id="system-next"></span><button class="text-btn" data-go="schedules">Schedules</button></div>
         </div>
 
         <div id="pdf-health"></div>
         <div class="panel">
           <div class="panel-head">
             <h2>Configuration history</h2>
+            <span class="mono muted-text" id="sys-config-rev">rev 1</span>
             <span class="muted-text">No credentials, prompts, or file contents logged</span>
           </div>
           <div class="audit-table-wrap" role="region" tabindex="0" aria-label="Recent configuration changes">
@@ -589,7 +612,7 @@
           <p><strong>Folder access</strong></p><p id="disclosure-models">Checking active models…</p>
           <label class="checkbox-row">
             <input type="checkbox" id="folder-allow-content">
-            <span>Allow approved models to analyze images and document previews, summarize text and index summaries by meaning.</span>
+            <span>Allow all listed models, including fallbacks, to receive previews or summaries for their role. To choose individually, leave this off and adjust access in Folders.</span>
           </label>
           <label class="checkbox-row">
             <input type="checkbox" id="folder-names-only">
@@ -605,58 +628,114 @@
     </form>
   </dialog>
 
-  <!-- ADD MODEL PROFILE DIALOG -->
-  <dialog class="modal" id="modal-add-model" aria-label="Add model profile">
-    <form method="dialog" class="modal-card" id="add-model-form">
+  <dialog class="modal" id="modal-add-model" aria-labelledby="model-title">
+    <form class="modal-card" id="add-model-form" autocomplete="off">
       <header class="modal-head">
-        <h2>Add model profile</h2>
+        <h2 id="model-title">Add model</h2>
         <button type="button" class="icon-btn" data-close-modal="modal-add-model" aria-label="Close">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
         </button>
       </header>
       <div class="modal-body">
+        <p class="permission-hint hidden" id="model-copy-hint"></p>
         <div class="form-row">
-          <label class="field-block">
-            <span>Role</span>
-            <select id="model-role" class="select-input">
+          <label class="field-block">Role
+            <select id="model-role" class="select-input" autofocus>
               <option value="summarizer">Summarizer</option>
               <option value="embeddings">Embeddings</option>
             </select>
           </label>
-          <label class="field-block">
-            <span>Adapter</span>
+          <label class="field-block">API format
             <select id="model-adapter" class="select-input">
               <option value="openai_chat">OpenAI chat</option>
-              <option value="nemotron_v2">Nemotron v2</option>
               <option value="openai_embeddings">OpenAI embeddings</option>
+              <option value="nemotron_v2">Nemotron v2</option>
             </select>
           </label>
         </div>
-        <label class="field-block">
-          <span>Profile ID</span>
-          <input type="text" id="model-profile-id" autocomplete="off" class="text-input mono" placeholder="e.g. local-vision" required>
+        <label class="field-block">Server URL
+          <input type="url" id="model-endpoint" class="text-input mono" spellcheck="false" placeholder="http://127.0.0.1:8000" aria-describedby="model-url-hint" required>
         </label>
-        <label class="field-block">
-          <span>Endpoint URL</span>
-          <input type="url" id="model-endpoint" autocomplete="off" class="text-input mono" placeholder="http://localhost:8000/v1/chat/completions" required>
-        </label>
-        <label class="field-block">
-          <span>Model ID</span>
-          <input type="text" id="model-id" class="text-input mono" placeholder="model name on your server" required>
-        </label>
+        <p class="model-hint" id="model-url-hint"></p>
+        <details id="model-auth">
+          <summary>API key settings (optional)</summary>
+          <label class="field-block">Environment variable name
+            <input type="text" id="model-key-env" class="text-input mono" spellcheck="false" placeholder="CYBERDATA_MODEL_API_KEY" pattern="CYBERDATA_MODEL_[A-Z0-9_]+" title="Start with CYBERDATA_MODEL_ and use only uppercase letters, digits and underscores" aria-describedby="model-key-hint">
+          </label>
+          <p id="model-key-hint">Set the key in the CyberData service environment before starting it. Enter only the variable name beginning with <code>CYBERDATA_MODEL_</code>. Never paste a key here or in the URL.</p>
+        </details>
+        <div class="field-block">
+          <label for="model-id" id="model-id-label">Model ID</label>
+          <div class="model-input-row">
+            <input type="text" id="model-id" class="text-input mono" placeholder="Exact ID on the server" spellcheck="false" required>
+            <select id="model-choices" class="select-input hidden" disabled required></select>
+            <button type="button" id="model-discover" class="btn btn-secondary btn-sm">Find models</button>
+          </div>
+          <span id="model-discovery" role="status"></span>
+        </div>
         <label class="checkbox-row">
-          <input type="checkbox" id="model-vision" checked>
-          <span>This model can analyze images and document previews, including scanned PDF pages.</span>
+          <input type="checkbox" id="model-vision">
+          <span>Supports images. Scanned PDF pages require a local or private network server. CyberData may retry a rejected image once with adjusted dimensions.</span>
         </label>
-        <label class="checkbox-row">
-          <input type="checkbox" id="model-activate" checked>
-          <span>Activate this profile after saving.</span>
-        </label>
-        <p class="permission-hint">Active models may receive filenames and metadata unless a folder is set to filenames only. Allow previews separately in Folders.</p>
+        <div class="form-row">
+          <label class="field-block">Display name (optional)
+            <input type="text" id="model-profile-id" class="text-input" placeholder="Defaults to model ID">
+          </label>
+          <label class="field-block">Use as
+            <select id="model-placement" class="select-input" aria-describedby="model-placement-hint">
+              <option value="primary">Primary</option>
+              <option value="fallback">Fallback</option>
+              <option value="saved">Save for later</option>
+            </select>
+          </label>
+        </div>
+        <p class="permission-hint" id="model-placement-hint"></p>
+        <details id="model-advanced">
+          <summary>Advanced settings <span id="model-limits-note"></span></summary>
+          <div class="model-limits" id="model-draft-limits"></div>
+        </details>
+      </div>
+      <div class="model-probe" id="model-probe" role="status">Tests use synthetic data only.</div>
+      <footer class="modal-foot">
+        <button type="button" class="btn btn-secondary" id="model-test">Test connection</button>
+        <button type="button" class="btn btn-secondary" data-close-modal="modal-add-model">Cancel</button>
+        <button type="submit" class="btn btn-primary" id="model-save">Save model</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog class="modal" id="modal-model-limits" aria-labelledby="model-limits-title">
+    <form class="modal-card" id="model-limits-form" autocomplete="off">
+      <header class="modal-head">
+        <h2 id="model-limits-title">Model limits</h2>
+        <button type="button" class="icon-btn" data-close-modal="modal-model-limits" aria-label="Close">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+        </button>
+      </header>
+      <div class="modal-body">
+        <div>
+          <strong id="model-limits-name"></strong>
+          <div class="model-endpoint mono" id="model-limits-url"></div>
+        </div>
+        <div class="model-limits" id="model-edit-limits"></div>
       </div>
       <footer class="modal-foot">
-        <button type="button" class="btn btn-secondary" data-close-modal="modal-add-model">Cancel</button>
-        <button type="submit" class="btn btn-primary">Save profile</button>
+        <button type="button" class="btn btn-secondary" data-close-modal="modal-model-limits">Cancel</button>
+        <button type="submit" class="btn btn-primary" id="save-model-limits">Save limits</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog class="modal" id="modal-model-action" aria-labelledby="model-action-title" aria-describedby="model-action-impact">
+    <form class="modal-card" id="model-action-form">
+      <header class="modal-head"><h2 id="model-action-title"></h2></header>
+      <div class="modal-body">
+        <strong id="model-action-target"></strong>
+        <p class="permission-hint" id="model-action-impact"></p>
+      </div>
+      <footer class="modal-foot">
+        <button type="button" class="btn btn-secondary" data-close-modal="modal-model-action" autofocus>Cancel</button>
+        <button type="submit" class="btn" id="model-action-confirm"></button>
       </footer>
     </form>
   </dialog>

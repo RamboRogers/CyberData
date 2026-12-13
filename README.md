@@ -1,10 +1,12 @@
 # CyberData
 
-**Give your AI agents read-only search over the private files you choose.**
+> **CyberData replaces brute-force document chunking with bounded, file-first indexing and live on-demand reading—unlocking massive local datasets for AI agents in a fraction of the time, with higher citation accuracy.**
 
-Ask Hermes what you paid for a roof replacement. It can find the paid invoice, check the warranty and tell you who to call. You get the number, the invoice reference and the pages to verify them.
+[**Why we built CyberData** · Read the whitepaper](WHITEPAPER.md) — *Index to Locate, Read to Verify*
 
-CyberData builds one local index on macOS, Linux or Windows. Connect Hermes Agent, Codex, Claude Code or Claude Desktop and reuse the same index across conversations. You can run search, embeddings and summaries on your own machine.
+In the roof warranty demo, CyberData indexes the first three pages. **The phone number is on page four.** Ask Hermes who to call, and it finds the invoice, opens the original PDF and cites the warranty desk’s number on that fourth page.
+
+Give Hermes Agent, Codex, Claude Code or Claude Desktop read-only search over the private files you choose. CyberData builds one local index on macOS, Linux or Windows. You can run search, embeddings and summaries on your own machine.
 
 **[Download CyberData 0.1.1 for Mac](https://github.com/RamboRogers/CyberData/releases/download/v0.1.1/CyberData-0.1.1-macOS-arm64.dmg)** · Apple silicon · macOS 13 or later · [DMG checksum](https://github.com/RamboRogers/CyberData/releases/download/v0.1.1/CyberData-0.1.1-macOS-arm64.dmg.sha256)
 
@@ -119,7 +121,9 @@ AI Connect preserves existing MCP entries. You can update the setup or uninstall
 
 ## Local models on Apple silicon
 
-Use [oMLX](https://github.com/jundot/omlx#api-compatibility) or [mlx-serve](https://mlxserve.com/api/) to run inference on your own Mac. Both publish OpenAI-compatible APIs. In [**Models & System**](http://127.0.0.1:8766/#system), add the roles you want using the **full endpoint URL** and an appropriate model ID from your server.
+Use [oMLX](https://github.com/jundot/omlx#api-compatibility) or [mlx-serve](https://mlxserve.com/api/) to run inference on your own Mac. Both publish OpenAI-compatible APIs. Other compatible servers work on all three platforms.
+
+The dashboard accepts a server address or a full endpoint URL. These are example endpoints for each role.
 
 | Role | oMLX example | mlx-serve example |
 | --- | --- | --- |
@@ -129,7 +133,11 @@ Use [oMLX](https://github.com/jundot/omlx#api-compatibility) or [mlx-serve](http
 - **Embeddings** let you search by meaning. CyberData embeds filenames and permitted summaries separately, so it can explain which one matched.
 - **Summarizer** helps identify files with unhelpful names. Enable image support only for a vision-capable model if you want help reading scans.
 
-You can also use the same adapters with other OpenAI-compatible servers. Use the port and model IDs your server actually exposes. If it requires a bearer token, set [`api_key_env` in the bootstrap configuration](docs/GUIDE.md#configuration-example). Use **Test** with synthetic input, then review what each folder can send to each model.
+Open [**Models & System**](http://127.0.0.1:8766/#system), choose **Add model** and enter your server URL, such as `http://127.0.0.1:8000`. Choose **Find models** or enter the exact model ID. Use **Test connection** with synthetic input before saving your first **Primary** for either role.
+
+Add optional fallbacks in the order you want to try them. **Each embedding fallback builds its own index**, so it can receive filenames and permitted summaries even when the primary is healthy. Review each destination in **Folders**. [Set up API keys, change priorities or remove models](docs/GUIDE.md#manage-models).
+
+Use **Limits** to tune each model’s timeouts, output tokens, retries and image concurrency. [Model diagnostics](docs/GUIDE.md#troubleshoot-model-requests) shows which request failed, how long it took and what to try next.
 
 ## Security and privacy
 
@@ -138,7 +146,7 @@ You decide which files can be found, which models can process them and which age
 | Boundary | What to know |
 | --- | --- |
 | Folders | Start with an empty index. Add only approved folders. Excluded subfolders are hidden from CyberData search and reads. Removing a folder leaves the originals on disk. |
-| Indexing models | Active profiles can receive names and metadata. Semantic searches send the query to the embedding server. Selected text or image previews and AI summaries require additional folder permissions. |
+| Indexing models | Primaries and fallbacks can receive names and metadata. Semantic and hybrid searches can send queries to selected embedding servers. Selected text or image previews and AI summaries require additional folder permissions. |
 | Agent | The standard MCP tools find and read documents. They cannot write source files or run shell commands. A cloud-backed agent can send results, paths and excerpts to its provider. |
 
 ![Home documents with separate model permissions and exclusions for Personal and Taxes.](docs/media/folders.png)
@@ -153,7 +161,7 @@ Use **Excluded subfolders** to keep a directory out of search and source reads. 
 
 One Go service watches the filesystem, serves the dashboard and owns a local SQLite index. A save normally triggers a check of just the affected paths after two quiet seconds. By default, a 15-minute metadata check catches missed events and a full scan runs at 3 AM local time. Each folder can use its own [check frequency](docs/GUIDE.md#choosing-a-check-frequency).
 
-Hybrid search combines SQLite FTS5 with exact cosine similarity. If the embedding server goes offline, hybrid search falls back to keywords. Agents can call `search_files`, `inspect_file`, `find_in_file`, `read_file` and `get_index_status`. Reads use a file ID and revision, so a changed file can be detected before the agent quotes it.
+Hybrid search combines SQLite FTS5 with exact cosine similarity. If no embedding model is available, hybrid search falls back to keywords. Agents can call `search_files`, `inspect_file`, `find_in_file`, `read_file` and `get_index_status`. Reads use a file ID and revision, so a changed file can be detected before the agent quotes it.
 
 [Operating guide](docs/GUIDE.md) · [Architecture](docs/TECH.md) · [Index schema](docs/DATADICTIONARY.md) · [Extraction design](docs/EXTRACTION.md) · [Release checks](docs/RELEASE.md)
 

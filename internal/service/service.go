@@ -63,68 +63,27 @@ func (s *Service) BootstrapFromConfig(ctx context.Context) error {
 		return nil
 	}
 
+	// Validate both roles before the first write advances config_revision.
+	// A typo in the bootstrap file can then be corrected and retried.
+	initial, err := bootstrapModels(s.Config.Models)
+	if err != nil {
+		return err
+	}
 	if s.Config.Scan.DailyAt != "" && s.Config.Scan.Timezone != "" {
 		if err := s.Store.SetSchedule(ctx, s.Config.Scan.DailyAt, s.Config.Scan.Timezone, "bootstrap"); err != nil {
 			return fmt.Errorf("scan schedule: %w", err)
 		}
 	}
 
-	var activeSumRowID, activeEmbRowID int64
-
-	for id, pc := range s.Config.Models.Summarizer.Profiles {
-		opts := map[string]any{}
-		for k, v := range pc.Options {
-			opts[k] = v
+	var selected []int64
+	for _, model := range initial {
+		p, err := s.Store.AddModelProfile(ctx, 0, model.profile, model.placement, "bootstrap")
+		if err != nil {
+			return fmt.Errorf("add %s profile %q: %w", model.profile.Role, model.profile.ProfileID, err)
 		}
-		if len(pc.Modalities) > 0 {
-			opts["modalities"] = pc.Modalities
+		if model.placement != "saved" {
+			selected = append(selected, p.ProfileRowID)
 		}
-		if pc.APIKeyEnv != "" {
-			opts["api_key_env"] = pc.APIKeyEnv
-		}
-		saved, err := s.Store.UpsertModelProfile(ctx, store.ModelProfile{
-			Role:          "summarizer",
-			ProfileID:     id,
-			Adapter:       pc.Adapter,
-			Endpoint:      pc.Endpoint,
-			ModelID:       pc.Model,
-			ModelRevision: pc.Revision,
-			Options:       opts,
-			Approved:      true,
-		}, "bootstrap")
-		if err == nil && id == s.Config.Models.Summarizer.ActiveProfile {
-			activeSumRowID = saved.ProfileRowID
-		}
-	}
-
-	for id, pc := range s.Config.Models.Embeddings.Profiles {
-		opts := map[string]any{}
-		for k, v := range pc.Options {
-			opts[k] = v
-		}
-		if pc.APIKeyEnv != "" {
-			opts["api_key_env"] = pc.APIKeyEnv
-		}
-		saved, err := s.Store.UpsertModelProfile(ctx, store.ModelProfile{
-			Role:          "embeddings",
-			ProfileID:     id,
-			Adapter:       pc.Adapter,
-			Endpoint:      pc.Endpoint,
-			ModelID:       pc.Model,
-			ModelRevision: pc.Revision,
-			Options:       opts,
-			Approved:      true,
-		}, "bootstrap")
-		if err == nil && id == s.Config.Models.Embeddings.ActiveProfile {
-			activeEmbRowID = saved.ProfileRowID
-		}
-	}
-
-	if activeSumRowID > 0 {
-		_, _ = s.Store.ActivateModelProfile(ctx, 0, "summarizer", activeSumRowID, "bootstrap")
-	}
-	if activeEmbRowID > 0 {
-		_, _ = s.Store.ActivateModelProfile(ctx, 0, "embeddings", activeEmbRowID, "bootstrap")
 	}
 
 	for _, rc := range s.Config.Roots {
@@ -142,14 +101,13 @@ func (s *Service) BootstrapFromConfig(ctx context.Context) error {
 			_ = s.Store.SetCurationOverride(ctx, r.RootID, "", true, "bootstrap")
 		}
 		payload := "names_metadata"
-		if rc.AllowContent {
+		if rc.AllowContent && !rc.NamesOnly {
 			payload = "selected_content"
 		}
-		if activeSumRowID > 0 {
-			_ = s.Store.SetRootModelGrant(ctx, r.RootID, activeSumRowID, payload, "bootstrap")
-		}
-		if activeEmbRowID > 0 {
-			_ = s.Store.SetRootModelGrant(ctx, r.RootID, activeEmbRowID, payload, "bootstrap")
+		for _, id := range selected {
+			if err := s.Store.SetRootModelGrant(ctx, r.RootID, id, payload, "bootstrap"); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -259,7 +217,25 @@ func (s *Service) SearchFiles(ctx context.Context, req SearchRequest) (*SearchRe
 	}
 
 	query := strings.TrimSpace(req.Query)
-	servingGen, _ := s.Store.GetServingGeneration(ctx)
+	effectiveMode, degradation := mode, ""
+	var semHits []store.SemanticHit
+	var lexHits []store.LexicalHit
+	var servingGen *store.EmbeddingGeneration
+	if query != "" && mode != "keyword" {
+		var err error
+		semHits, servingGen, degradation, err = s.semanticSearch(ctx, query, filter)
+		if err != nil {
+			if mode == "semantic" {
+				return nil, err
+			}
+			effectiveMode = "keyword"
+			degradation = "Showing keyword matches. " + err.Error()
+		}
+	} else {
+		servingGen, _ = s.Store.ActiveGeneration(ctx)
+	}
+	// Cursor and card provenance must use the generation that answered the
+	// query, including when it was a fallback with different dimensions.
 	var genIDPtr *int64
 	var genIDVal int64
 	if servingGen != nil {
@@ -311,55 +287,6 @@ func (s *Service) SearchFiles(ctx context.Context, req SearchRequest) (*SearchRe
 			LatencyMs:       time.Since(start).Milliseconds(),
 			Results:         cards,
 		}, nil
-	}
-
-	effectiveMode := mode
-	degradation := ""
-
-	var semHits []store.SemanticHit
-	var lexHits []store.LexicalHit
-
-	// Vector-first semantic search
-	if mode == "hybrid" || mode == "semantic" {
-		if servingGen == nil {
-			if mode == "semantic" {
-				return nil, errors.New("semantic search unavailable: no serving embedding generation yet")
-			}
-			effectiveMode = "keyword"
-			degradation = "Showing keyword matches. Add an embedding model or wait for its first scan to search by meaning."
-		} else {
-			embProf, err := s.Store.GetModelProfile(ctx, servingGen.ProfileRowID)
-			if err != nil {
-				if mode == "semantic" {
-					return nil, errors.New("semantic search unavailable: embedding profile not found")
-				}
-				effectiveMode = "keyword"
-				degradation = "Embedding profile missing; degraded to keyword search."
-			} else {
-				qVecs, err := s.Models.Embed(ctx, *embProf, []string{query}, "query")
-				if err != nil {
-					if mode == "semantic" {
-						return nil, fmt.Errorf("semantic search unavailable: embedding server unreachable (%v)", err)
-					}
-					effectiveMode = "keyword"
-					degradation = "Embedding server unreachable; degraded to keyword search."
-				} else {
-					cands, err := s.Store.LoadVectorCandidates(ctx, servingGen.GenerationID, embProf.ProfileRowID, filter)
-					if err == nil && len(cands) > 0 {
-						semHits, _ = s.Searcher.Score(qVecs[0], cands)
-					} else if mode == "semantic" && len(cands) == 0 {
-						return &SearchResponse{
-							Query:             query,
-							RequestedMode:     mode,
-							EffectiveMode:     "semantic",
-							DegradationReason: "Vector indexing is still building for this scope.",
-							LatencyMs:         time.Since(start).Milliseconds(),
-							Results:           []SearchCard{},
-						}, nil
-					}
-				}
-			}
-		}
 	}
 
 	// Lexical search (exact filename + FTS5 BM25)
@@ -588,6 +515,7 @@ func formatCoverageLabel(sa *store.SampleRecord) string {
 // --- Inspect, Read, Find in File ---
 
 type InspectResponse struct {
+	VisionProfileID    int64                `json:"vision_profile_rowid,omitempty"`
 	CanSummarize       bool                 `json:"can_summarize"`
 	NamesOnly          bool                 `json:"names_only"`
 	File               store.FileRecord     `json:"file"`
@@ -603,7 +531,7 @@ type InspectResponse struct {
 }
 
 func (s *Service) InspectFile(ctx context.Context, fileID string, allowedRoots []string) (*InspectResponse, error) {
-	servingGen, _ := s.Store.GetServingGeneration(ctx)
+	servingGen, _ := s.Store.ActiveGeneration(ctx)
 	var genIDPtr *int64
 	if servingGen != nil {
 		id := servingGen.GenerationID
@@ -616,11 +544,12 @@ func (s *Service) InspectFile(ctx context.Context, fileID string, allowedRoots [
 	if err := s.authorizeFileAccess(ctx, &det.File, allowedRoots); err != nil {
 		return nil, err
 	}
-	pipe, err := s.previewPipeline(ctx, &det.File)
+	pipe, visionID, err := s.previewPipeline(ctx, &det.File)
 	if err != nil {
 		return nil, err
 	}
 	return &InspectResponse{
+		VisionProfileID:    visionID,
 		NamesOnly:          pipe == "",
 		CanSummarize:       strings.HasPrefix(pipe, "label_selected:"),
 		File:               det.File,
@@ -719,7 +648,7 @@ func (s *Service) EnrichFileNow(ctx context.Context, fileID string) error {
 	if f.Facts["processing_reason"] == "encrypted" {
 		return errors.New("this file is encrypted. Index an unlocked copy to enable previews")
 	}
-	pipe, err := s.previewPipeline(ctx, f)
+	pipe, _, err := s.previewPipeline(ctx, f)
 	if err != nil {
 		return err
 	}
@@ -735,30 +664,24 @@ func (s *Service) EnrichFileNow(ctx context.Context, fileID string) error {
 
 // Inspect and enqueue share the same permission decision. A missing grant
 // permits a local preview only, never a request to a model.
-func (s *Service) previewPipeline(ctx context.Context, f *store.FileRecord) (string, error) {
+func (s *Service) previewPipeline(ctx context.Context, f *store.FileRecord) (string, int64, error) {
 	overrides, err := s.Store.ListCurationOverrides(ctx, f.RootID)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	for _, o := range overrides {
 		if o.RelativeFolder == "" || policy.MatchSubtree(f.RelativePath, o.RelativeFolder) {
-			return "", nil
+			return "", 0, nil
 		}
 	}
-	settings, err := s.Store.GetSettings(ctx)
+	primaryID, visionID, err := s.Store.PreviewRoute(ctx, f.RootID)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
-	if id := settings.SummarizerProfileRowID; id != nil {
-		mp, ok, err := s.Store.GetRootGrant(ctx, f.RootID, *id)
-		if err != nil {
-			return "", err
-		}
-		if ok && mp == "selected_content" {
-			return fmt.Sprintf("label_selected:p%d:manual", *id), nil
-		}
+	if primaryID != 0 {
+		return fmt.Sprintf("label_selected:p%d:manual", primaryID), visionID, nil
 	}
-	return "extract_titles:manual", nil
+	return "extract_titles:manual", 0, nil
 }
 
 // RevealInFinder opens the containing folder with the file selected on macOS (local dashboard operator convenience).
@@ -820,6 +743,8 @@ type IndexStatus struct {
 	ServingGeneration  *store.EmbeddingGeneration `json:"serving_generation,omitempty"`
 	ActiveSummarizer   *store.ModelProfile        `json:"active_summarizer,omitempty"`
 	ActiveEmbeddings   *store.ModelProfile        `json:"active_embeddings,omitempty"`
+	ReadyEmbeddings    []int64                    `json:"ready_embeddings"`
+	ModelRoutes        []store.ModelProfile       `json:"model_routes"`
 	ModelHealth        []models.HealthSnapshot    `json:"model_health"`
 	Queue              store.QueueStats           `json:"queue"`
 	Roots              []store.RootStats          `json:"roots"`
@@ -855,7 +780,7 @@ func (s *Service) GetIndexStatus(ctx context.Context, allowedRoots []string) (*I
 	if err != nil {
 		return nil, err
 	}
-	servingGen, _ := s.Store.GetServingGeneration(ctx)
+	servingGen, _ := s.Store.ActiveGeneration(ctx)
 	var genIDPtr *int64
 	if servingGen != nil {
 		id := servingGen.GenerationID
@@ -871,24 +796,37 @@ func (s *Service) GetIndexStatus(ctx context.Context, allowedRoots []string) (*I
 		return nil, err
 	}
 
-	var sumProf, embProf *store.ModelProfile
-	if settings.SummarizerProfileRowID != nil {
-		sumProf, _ = s.Store.GetModelProfile(ctx, *settings.SummarizerProfileRowID)
+	routes, err := s.Store.ModelChain(ctx, "")
+	if err != nil {
+		return nil, err
 	}
-	if settings.EmbeddingTargetProfileRowID != nil {
-		embProf, _ = s.Store.GetModelProfile(ctx, *settings.EmbeddingTargetProfileRowID)
+	var sumProf, embProf *store.ModelProfile
+	counts := map[string]int{}
+	for i := range routes {
+		p := &routes[i]
+		counts[p.Role]++
+		if p.Role == "summarizer" && sumProf == nil {
+			sumProf = p
+		} else if p.Role == "embeddings" && embProf == nil {
+			embProf = p
+		}
 	}
 
+	// Both roles are optional. A deliberate keyword-only installation is healthy.
 	var degraded []string
-	if embProf == nil {
-		degraded = append(degraded, "No embedding profile configured — keyword search only")
-	} else if h, ok := s.Models.GetHealth(embProf.ProfileRowID); ok && h.Status == "offline" {
-		degraded = append(degraded, "Embedding model offline — hybrid search degrades to keyword")
-	}
-	if sumProf == nil {
-		degraded = append(degraded, "No chat/vision summarizer configured — filenames remain searchable")
-	} else if h, ok := s.Models.GetHealth(sumProf.ProfileRowID); ok && h.Status == "offline" {
-		degraded = append(degraded, "Waiting for model — filenames searchable")
+	for _, p := range []*store.ModelProfile{sumProf, embProf} {
+		if p == nil {
+			continue
+		}
+		if h, ok := s.Models.GetHealth(p.ProfileRowID); ok && (h.Status == "offline" || h.Status == "degraded") {
+			message := fmt.Sprintf("Primary %s model %q is %s. ", p.Role, p.ProfileID, h.Status)
+			if counts[p.Role] > 1 {
+				message += "CyberData will try eligible fallbacks."
+			} else {
+				message += "Keyword search is still available."
+			}
+			degraded = append(degraded, message)
+		}
 	}
 
 	totFiles, totFnVec, totSumVec, totSums := 0, 0, 0, 0
@@ -928,7 +866,12 @@ func (s *Service) GetIndexStatus(ctx context.Context, allowedRoots []string) (*I
 		overall = "indexing"
 	}
 
+	ready, err := s.Store.ReadyEmbeddings(ctx)
+	if err != nil {
+		return nil, err
+	}
 	return &IndexStatus{
+		ReadyEmbeddings:    ready,
 		PDFReaderAvailable: extract.PDFReaderAvailable(),
 		Status:             overall,
 		Platform:           runtime.GOOS,
@@ -944,6 +887,7 @@ func (s *Service) GetIndexStatus(ctx context.Context, allowedRoots []string) (*I
 		ActiveSummarizer:   sumProf,
 		ActiveEmbeddings:   embProf,
 		ModelHealth:        s.Models.AllHealth(),
+		ModelRoutes:        routes,
 		Queue:              qs,
 		Roots:              rootStats,
 		TotalFiles:         totFiles,
@@ -971,7 +915,7 @@ type FolderDetail struct {
 }
 
 func (s *Service) ListFolderDetails(ctx context.Context) ([]FolderDetail, error) {
-	servingGen, _ := s.Store.GetServingGeneration(ctx)
+	servingGen, _ := s.Store.ActiveGeneration(ctx)
 	var genIDPtr *int64
 	if servingGen != nil {
 		id := servingGen.GenerationID
@@ -986,6 +930,10 @@ func (s *Service) ListFolderDetails(ctx context.Context) ([]FolderDetail, error)
 		return nil, err
 	}
 	s.monitoring(stats, settings.IndexingPaused)
+	routes, err := s.Store.ModelChain(ctx, "")
+	if err != nil {
+		return nil, err
+	}
 	out := make([]FolderDetail, 0, len(stats))
 	for _, st := range stats {
 		exs, _ := s.Store.ListExclusions(ctx, st.RootID)
@@ -994,14 +942,10 @@ func (s *Service) ListFolderDetails(ctx context.Context) ([]FolderDetail, error)
 		plans, _ := s.Store.ListCurationPlans(ctx, st.RootID)
 		scan, _ := s.Store.LatestScanRun(ctx, st.RootID)
 
-		permitted, active := 0, 0
-		for _, id := range []*int64{settings.SummarizerProfileRowID, settings.EmbeddingTargetProfileRowID} {
-			if id == nil {
-				continue
-			}
-			active++
+		permitted := 0
+		for _, p := range routes {
 			for _, g := range grants {
-				if g.ProfileRowID == *id && g.MaxPayload == "selected_content" {
+				if g.ProfileRowID == p.ProfileRowID && g.MaxPayload == "selected_content" {
 					permitted++
 				}
 			}
@@ -1032,7 +976,7 @@ func (s *Service) ListFolderDetails(ctx context.Context) ([]FolderDetail, error)
 			CurationPlans:  plans,
 			LatestScan:     scan,
 			AllowContent:   permitted > 0,
-			PartialContent: permitted > 0 && permitted < active,
+			PartialContent: permitted > 0 && permitted < len(routes),
 			NamesOnly:      namesOnly,
 		})
 	}
@@ -1040,10 +984,11 @@ func (s *Service) ListFolderDetails(ctx context.Context) ([]FolderDetail, error)
 }
 
 type AddFolderRequest struct {
-	Path         string `json:"path"`
-	Label        string `json:"label"`
-	AllowContent bool   `json:"allow_content"`
-	NamesOnly    bool   `json:"names_only"`
+	ConfigRevision int64  `json:"config_revision,omitempty"`
+	Path           string `json:"path"`
+	Label          string `json:"label"`
+	AllowContent   bool   `json:"allow_content"`
+	NamesOnly      bool   `json:"names_only"`
 }
 
 func (s *Service) AddFolder(ctx context.Context, req AddFolderRequest, actor string) (store.Root, error) {
@@ -1051,7 +996,7 @@ func (s *Service) AddFolder(ctx context.Context, req AddFolderRequest, actor str
 	if !filepath.IsAbs(p) {
 		return store.Root{}, errors.New("choose a folder or enter its full path")
 	}
-	r, err := s.Store.AddWatchedRoot(ctx, p, strings.TrimSpace(req.Label), req.NamesOnly, req.AllowContent, actor)
+	r, err := s.Store.AddWatchedRoot(ctx, req.ConfigRevision, p, strings.TrimSpace(req.Label), req.NamesOnly, req.AllowContent, actor)
 	if err != nil {
 		return store.Root{}, err
 	}
@@ -1202,11 +1147,14 @@ func (s *Service) BrowseDirectory(ctx context.Context, dirPath string) (*BrowseR
 // --- Operator Model Config ---
 
 type ModelConfigView struct {
-	ConfigRevision   int64                   `json:"config_revision"`
-	ActiveSummarizer *int64                  `json:"active_summarizer_rowid,omitempty"`
-	ActiveEmbeddings *int64                  `json:"active_embeddings_rowid,omitempty"`
-	Profiles         []store.ModelProfile    `json:"profiles"`
-	Health           []models.HealthSnapshot `json:"health"`
+	ReadyEmbeddings     []int64                 `json:"ready_embeddings"`
+	ConfigRevision      int64                   `json:"config_revision"`
+	ActiveSummarizer    *int64                  `json:"active_summarizer_rowid,omitempty"`
+	ActiveEmbeddings    *int64                  `json:"active_embeddings_rowid,omitempty"`
+	SummarizerFallbacks []int64                 `json:"summarizer_fallbacks"`
+	EmbeddingsFallbacks []int64                 `json:"embeddings_fallbacks"`
+	Profiles            []store.ModelProfile    `json:"profiles"`
+	Health              []models.HealthSnapshot `json:"health"`
 }
 
 func (s *Service) GetModelConfig(ctx context.Context) (*ModelConfigView, error) {
@@ -1218,13 +1166,72 @@ func (s *Service) GetModelConfig(ctx context.Context) (*ModelConfigView, error) 
 	if err != nil {
 		return nil, err
 	}
-	return &ModelConfigView{
-		ConfigRevision:   st.ConfigRevision,
-		ActiveSummarizer: st.SummarizerProfileRowID,
-		ActiveEmbeddings: st.EmbeddingTargetProfileRowID,
-		Profiles:         profs,
-		Health:           s.Models.AllHealth(),
-	}, nil
+	routes, err := s.Store.ModelChain(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	ready, err := s.Store.ReadyEmbeddings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := &ModelConfigView{
+		ReadyEmbeddings:     ready,
+		ConfigRevision:      st.ConfigRevision,
+		SummarizerFallbacks: []int64{},
+		EmbeddingsFallbacks: []int64{},
+		Profiles:            profs,
+		Health:              s.Models.AllHealth(),
+	}
+	for _, p := range routes {
+		if p.Role == "summarizer" {
+			if out.ActiveSummarizer == nil {
+				out.ActiveSummarizer = &p.ProfileRowID
+			} else {
+				out.SummarizerFallbacks = append(out.SummarizerFallbacks, p.ProfileRowID)
+			}
+		} else if out.ActiveEmbeddings == nil {
+			out.ActiveEmbeddings = &p.ProfileRowID
+		} else {
+			out.EmbeddingsFallbacks = append(out.EmbeddingsFallbacks, p.ProfileRowID)
+		}
+	}
+	return out, nil
+}
+
+func (s *Service) AddModelProfile(ctx context.Context, expectedRev int64, p store.ModelProfile, placement, actor string) (store.ModelProfile, error) {
+	saved, err := s.Store.AddModelProfile(ctx, expectedRev, p, placement, actor)
+	if err == nil && placement != "saved" {
+		s.modelsChanged(saved.Role)
+	}
+	return saved, err
+}
+
+func (s *Service) SetModelChain(ctx context.Context, expectedRev int64, role string, ids []int64, actor string) (int64, error) {
+	rev, err := s.Store.SetModelChain(ctx, expectedRev, role, ids, actor)
+	if err == nil {
+		s.modelsChanged(role)
+	}
+	return rev, err
+}
+
+func (s *Service) DeleteModelProfile(ctx context.Context, expectedRev, profileRowID int64, actor string) (int64, error) {
+	rev, changedRole, err := s.Store.DeleteModelProfile(ctx, expectedRev, profileRowID, actor)
+	if err == nil {
+		s.Models.ForgetHealth(profileRowID)
+		if changedRole != "" {
+			s.modelsChanged(changedRole)
+		}
+	}
+	return rev, err
+}
+
+func (s *Service) modelsChanged(role string) {
+	// Embedding workers backfill from the catalog. Only summarizer changes
+	// require another curation pass over the watched folders.
+	if role == "summarizer" {
+		s.Engine.TriggerScan("")
+	}
+	s.Engine.WakeWorkers()
 }
 
 func (s *Service) TestModelProfile(ctx context.Context, profileRowID int64) (models.TestResult, error) {
@@ -1232,7 +1239,15 @@ func (s *Service) TestModelProfile(ctx context.Context, profileRowID int64) (mod
 	if err != nil {
 		return models.TestResult{}, err
 	}
-	return s.Models.TestProfile(ctx, *p), nil
+	result := s.Models.TestProfile(ctx, *p)
+	if result.OK && p.Role == "embeddings" {
+		if gen, err := s.Store.EmbeddingTarget(ctx, profileRowID); err == nil && gen != nil {
+			if err := s.Models.CheckDimensions(*p, result.Dimensions, gen.Dimensions); err != nil {
+				result.OK, result.Detail = false, err.Error()
+			}
+		}
+	}
+	return result, nil
 }
 
 func (s *Service) SetActiveModelProfile(ctx context.Context, expectedRev int64, role string, profileRowID int64, actor string) (int64, error) {
@@ -1240,8 +1255,7 @@ func (s *Service) SetActiveModelProfile(ctx context.Context, expectedRev int64, 
 	if err != nil {
 		return 0, err
 	}
-	s.Engine.TriggerScan("")
-	s.Engine.WakeWorkers()
+	s.modelsChanged(role)
 	return newRev, nil
 }
 

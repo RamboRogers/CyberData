@@ -10,13 +10,14 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/RamboRogers/cyberdata/internal/mcpserver"
+	"github.com/RamboRogers/cyberdata/internal/models"
 	"github.com/RamboRogers/cyberdata/internal/service"
 	"github.com/RamboRogers/cyberdata/internal/store"
 )
@@ -66,7 +67,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/files/{id}/find", s.handleFindInFile)
 	mux.HandleFunc("GET /api/folders", s.handleListFolders)
 	mux.HandleFunc("GET /api/fs/browse", s.handleBrowseFS)
-	mux.HandleFunc("GET /api/models", s.handleGetModels)
 	mux.HandleFunc("GET /api/audit", s.handleAudit)
 
 	// State-changing operator routes (protected by session cookie + CSRF header)
@@ -82,16 +82,13 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/files/{id}/enrich", s.requireOperator(http.HandlerFunc(s.handleEnrichFile)))
 	mux.Handle("POST /api/files/{id}/reveal", s.requireOperator(http.HandlerFunc(s.handleRevealFile)))
 
-	mux.Handle("POST /api/models", s.requireOperator(http.HandlerFunc(s.handleUpsertModel)))
-	mux.Handle("POST /api/models/{id}/test", s.requireOperator(http.HandlerFunc(s.handleTestModel)))
-	mux.Handle("POST /api/models/{id}/activate", s.requireOperator(http.HandlerFunc(s.handleActivateModel)))
-
 	mux.Handle("POST /api/indexing/pause", s.requireOperator(http.HandlerFunc(s.handlePauseIndexing)))
 	mux.Handle("POST /api/indexing/retry-dead", s.requireOperator(http.HandlerFunc(s.handleRetryDead)))
 	mux.Handle("POST /api/settings/schedule", s.requireOperator(http.HandlerFunc(s.handleUpdateSchedule)))
 
 	mux.Handle("POST /api/indexing/scan", s.requireOperator(http.HandlerFunc(s.handleScanFolder)))
 	mux.Handle("POST /api/folders/{id}/stop", s.requireOperator(http.HandlerFunc(s.handleStopScan)))
+	s.registerModelRoutes(mux)
 	s.registerScheduleRoutes(mux)
 	s.registerAgentRoutes(mux)
 	s.registerActivityRoutes(mux)
@@ -146,6 +143,15 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 	})
 }
 
+func localDashboard(r *http.Request) bool {
+	peer, _, _ := net.SplitHostPort(r.RemoteAddr)
+	host, _, err := net.SplitHostPort(r.Host)
+	if err != nil {
+		host = r.Host
+	}
+	return net.ParseIP(peer).IsLoopback() && (host == "localhost" || net.ParseIP(host).IsLoopback())
+}
+
 func (s *Server) requireOperator(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Validate Origin if sent by browser
@@ -180,7 +186,11 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, st)
+	// Keep the request history on the dashboard, out of the MCP status response.
+	writeJSON(w, http.StatusOK, struct {
+		*service.IndexStatus
+		Diagnostics []models.Diagnostic `json:"model_diagnostics"`
+	}{st, s.svc.Models.Diagnostics()})
 }
 
 func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
@@ -295,6 +305,10 @@ func (s *Server) handleAddFolder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	root, err := s.svc.AddFolder(r.Context(), req, "dashboard")
+	if errors.Is(err, store.ErrRevisionConflict) {
+		writeErr(w, http.StatusConflict, errors.New("settings changed. Review folder access and try again"))
+		return
+	}
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
@@ -406,98 +420,6 @@ func (s *Server) handleRemoveExclusion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "removed"})
-}
-
-func (s *Server) handleGetModels(w http.ResponseWriter, r *http.Request) {
-	res, err := s.svc.GetModelConfig(r.Context())
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, res)
-}
-
-func (s *Server) handleUpsertModel(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Role       string   `json:"role"`
-		ProfileID  string   `json:"profile_id"`
-		Adapter    string   `json:"adapter"`
-		Endpoint   string   `json:"endpoint"`
-		ModelID    string   `json:"model_id"`
-		Modalities []string `json:"modalities"`
-		Activate   bool     `json:"activate"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	req.ProfileID, req.ModelID, req.Endpoint = strings.TrimSpace(req.ProfileID), strings.TrimSpace(req.ModelID), strings.TrimSpace(req.Endpoint)
-	endpoint, err := url.Parse(req.Endpoint)
-	if req.ProfileID == "" || req.ModelID == "" || err != nil || endpoint.Hostname() == "" || endpoint.User != nil || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.RawQuery != "" || endpoint.Fragment != "" {
-		writeErr(w, http.StatusBadRequest, errors.New("enter profile and model IDs and an HTTP or HTTPS endpoint without credentials, queries or fragments"))
-		return
-	}
-	if !(req.Role == "summarizer" && req.Adapter == "openai_chat" || req.Role == "embeddings" && (req.Adapter == "openai_embeddings" || req.Adapter == "nemotron_v2")) {
-		writeErr(w, http.StatusBadRequest, errors.New("adapter does not match model role"))
-		return
-	}
-	opts := map[string]any{}
-	if len(req.Modalities) > 0 {
-		opts["modalities"] = req.Modalities
-	}
-	saved, err := s.svc.Store.UpsertModelProfile(r.Context(), store.ModelProfile{
-		Role:      req.Role,
-		ProfileID: req.ProfileID,
-		Adapter:   req.Adapter,
-		Endpoint:  req.Endpoint,
-		ModelID:   req.ModelID,
-		Options:   opts,
-		Approved:  true,
-	}, "dashboard")
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	if req.Activate {
-		if _, err := s.svc.SetActiveModelProfile(r.Context(), 0, saved.Role, saved.ProfileRowID, "dashboard"); err != nil {
-			writeErr(w, http.StatusConflict, errors.New("profile saved but could not be activated"))
-			return
-		}
-	}
-	writeJSON(w, http.StatusCreated, saved)
-}
-
-func (s *Server) handleTestModel(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, errors.New("invalid profile id"))
-		return
-	}
-	res, err := s.svc.TestModelProfile(r.Context(), id)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, res)
-}
-
-func (s *Server) handleActivateModel(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, errors.New("invalid profile id"))
-		return
-	}
-	prof, err := s.svc.Store.GetModelProfile(r.Context(), id)
-	if err != nil {
-		writeErr(w, http.StatusNotFound, err)
-		return
-	}
-	rev, err := s.svc.SetActiveModelProfile(r.Context(), 0, prof.Role, id, "dashboard")
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"config_revision": rev})
 }
 
 func (s *Server) handlePauseIndexing(w http.ResponseWriter, r *http.Request) {

@@ -55,6 +55,9 @@ func TestDualVectorLifecycleAndCosine(t *testing.T) {
 		t.Fatalf("upsert sum: %v", err)
 	}
 
+	if _, err := st.ActivateModelProfile(ctx, 0, "embeddings", embProf.ProfileRowID, "test"); err != nil {
+		t.Fatal(err)
+	}
 	gen, err := st.EnsureEmbeddingGeneration(ctx, embProf.ProfileRowID, "fp1", 4, "fn1", "sum1", "q1")
 	if err != nil {
 		t.Fatalf("ensure gen: %v", err)

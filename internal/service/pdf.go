@@ -28,8 +28,6 @@ type PDFPageResult struct {
 	Model      string              `json:"model,omitempty"`
 }
 
-var pdfTranscriptions = make(chan struct{}, 2)
-
 // Pin explicit page requests to the revision and destination the operator
 // saw. A local preview does not itself grant permission to call a model.
 func (s *Service) pdfAccess(ctx context.Context, id string, req PDFPageRequest) (*store.FileRecord, *store.ModelProfile, error) {
@@ -49,11 +47,11 @@ func (s *Service) pdfAccess(ctx context.Context, id string, req PDFPageRequest) 
 	if req.ProfileID == 0 {
 		return f, nil, nil
 	}
-	pipeline, err := s.previewPipeline(ctx, f)
+	_, visionID, err := s.previewPipeline(ctx, f)
 	if err != nil {
 		return nil, nil, err
 	}
-	if pipeline != fmt.Sprintf("label_selected:p%d:manual", req.ProfileID) {
+	if visionID != req.ProfileID {
 		return nil, nil, errors.New("check folder preview permission for this model and reopen the PDF")
 	}
 	p, err := s.Store.GetModelProfile(ctx, req.ProfileID)
@@ -69,14 +67,6 @@ func (s *Service) PDFPage(ctx context.Context, id string, req PDFPageRequest) (P
 	if err != nil {
 		return result, err
 	}
-	if req.ProfileID != 0 {
-		select {
-		case pdfTranscriptions <- struct{}{}:
-			defer func() { <-pdfTranscriptions }()
-		default:
-			return result, errors.New("two pages are already being transcribed. Try again shortly")
-		}
-	}
 	image, total, err := s.Engine.PDFPage(ctx, f, req.Page)
 	if err != nil {
 		return result, err
@@ -90,8 +80,14 @@ func (s *Service) PDFPage(ctx context.Context, id string, req PDFPageRequest) (P
 		result.Image = image
 		return result, nil
 	}
-	modelCtx, cancel := context.WithTimeout(ctx, 75*time.Second)
+	modelCtx, cancel := context.WithTimeout(ctx, time.Duration(model.Limits().InteractiveTimeoutSeconds)*time.Second)
 	defer cancel()
+	modelCtx = models.WithRequest(modelCtx, models.RequestInfo{Stage: "interactive", Page: req.Page, Authorize: func(ctx context.Context) error {
+		if _, _, err := s.pdfAccess(ctx, id, req); err != nil {
+			return fmt.Errorf("%w: reopen the PDF to check model access", store.ErrRevisionConflict)
+		}
+		return nil
+	}})
 	analysis, err := s.Models.AnalyzePDF(modelCtx, *model, image)
 	if err != nil {
 		return PDFPageResult{}, err

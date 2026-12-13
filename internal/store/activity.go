@@ -42,11 +42,10 @@ const jobJoins = `
 	JOIN roots r ON r.root_id = f.root_id
 	WHERE ` + jobFilePolicy + `
 	AND (j.kind = 'refresh_file'
-	    OR (SELECT embedding_target_profile_rowid FROM settings WHERE singleton = 1) IS NULL
-	    OR (j.pipeline_key = 'gen:' || ` + targetGenerationID + ` AND EXISTS (
-	        SELECT 1 FROM root_model_grants g WHERE g.root_id = f.root_id
-	        AND g.profile_rowid = (SELECT embedding_target_profile_rowid FROM settings WHERE singleton = 1)
-	        AND (j.kind = 'embed_filename' OR g.max_payload = 'selected_content'))))`
+	    OR EXISTS (
+	        SELECT 1 FROM embedding_targets t JOIN root_model_grants g USING(profile_rowid)
+	        WHERE j.pipeline_key = 'gen:' || t.generation_id AND g.root_id = f.root_id
+	        AND (j.kind = 'embed_filename' OR g.max_payload = 'selected_content')))`
 
 // Preserve the unique pipeline key when a user cancels work. A rescan of the
 // same revision must not silently requeue it. Other superseded jobs stay hidden.

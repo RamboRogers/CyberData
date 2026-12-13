@@ -68,24 +68,26 @@ func privateAddress(address string) bool {
 
 func (c *Client) AnalyzePDF(ctx context.Context, profile store.ModelProfile, page []byte) (PDFAnalysis, error) {
 	if !profile.Approved || !SupportsVision(profile) || profile.Role != "summarizer" || profile.Adapter != "openai_chat" || len(page) == 0 || len(page) > 2<<20 {
-		return PDFAnalysis{}, errors.New("choose an approved vision model to transcribe a page")
+		return PDFAnalysis{}, &providerError{code: "model_policy", message: "choose an approved vision model to transcribe a page"}
 	}
+	blocked := &providerError{code: "model_policy", message: "PDF analysis requires a loopback or private-network vision server"}
 	dial := net.Dialer{Timeout: 5 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
 		if !privateAddress(address) {
-			return errors.New("only loopback or private network addresses are allowed")
+			return blocked
 		}
 		return nil
 	}}
 	tr := &http.Transport{DialContext: dial.DialContext, DisableKeepAlives: true, TLSHandshakeTimeout: 5 * time.Second}
 	defer tr.CloseIdleConnections()
-	local := NewClient()
-	local.httpClient.Transport = tr
-	text, err := local.ChatComplete(ctx, profile, pdfInstructions, "Analyze this page and transcribe its visible text.", page, 3072)
-	if err != nil {
-		if ctx.Err() != nil {
-			return PDFAnalysis{}, ctx.Err()
+	client := &http.Client{Transport: tr, CheckRedirect: c.httpClient.CheckRedirect}
+	var analysis PDFAnalysis
+	_, err := c.chat(ctx, client, profile, pdfInstructions, "Analyze this page and transcribe its visible text.", page, profile.Limits().PDFTokens, func(reply string) error {
+		var err error
+		analysis, err = parsePDFAnalysis(reply)
+		if err != nil {
+			return &providerError{code: "model_response", message: "invalid vision response. Check the model supports page transcription"}
 		}
-		return PDFAnalysis{}, errors.New("could not analyze the page. Check the private vision server in Models & System")
-	}
-	return parsePDFAnalysis(text)
+		return nil
+	})
+	return analysis, err
 }

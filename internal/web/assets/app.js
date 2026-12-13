@@ -1,6 +1,7 @@
 // Copyright 2026 Matthew Rogers
 // SPDX-License-Identifier: Apache-2.0
 
+import { modelManager, activeModels, routeLabel } from './models.js';
 import { agentSetup } from './connect.js';
 import { pdfTools } from './pdf.js';
 import { operations, localTime } from './operations.js';
@@ -19,6 +20,7 @@ const state = {
   browsePath: '',
 };
 
+const models = modelManager({ api, esc, toast, refreshStatus, loadSystemView });
 const agents = agentSetup({ state, api, copyText });
 const ops = operations({ state, api, toast, esc, refreshStatus, switchView, openInspector, openAddFolderModal });
 const pdf = pdfTools({ state, api, toast, esc, refreshStatus, switchView });
@@ -26,6 +28,7 @@ let statusRequest = 0,
   searchRequest,
   inspectorRequest = 0,
   folderRequest = 0,
+  systemRequest = 0,
   readerRequest = 0,
   findRequest = 0;
 let returnFocus, lastQuery, foldersHash;
@@ -281,21 +284,27 @@ async function refreshStatus() {
       runSearch();
 
     // Disclosure model summary
-    const profiles = [st.active_summarizer, st.active_embeddings].filter(Boolean);
+    const profiles = activeModels(st);
     $('disclosure-models').innerHTML = profiles.length
-      ? 'CyberData checks eligible files locally and can send filenames and metadata to these models.' +
+      ? 'These models can receive filenames and metadata.' +
+        (profiles.filter((m) => m.role === 'embeddings').length > 1 ? ' Each embedding fallback builds a separate index.' : '') +
         profiles
-          .map((m) => `<span class="model-route"><strong>${esc(m.model_id)}</strong> · ${esc(m.endpoint)}</span>`)
+          .map((m) => `<span class="model-route"><strong>${esc(routeLabel(st, m))}</strong> · ${esc(m.endpoint)}</span>`)
           .join('')
       : 'No models configured. You can search filenames immediately and add a model later.';
     const content = $('folder-allow-content');
+    const destinations = (status) => activeModels(status).map((p) => p.profile_rowid).join(',');
+    if ($('modal-add-folder').open && content.checked && destinations(st) !== destinations(previous)) {
+      content.checked = false;
+      toast('The models changed. Review the list before allowing previews and summaries.', 'err');
+    }
     content.disabled = !profiles.length || $('folder-names-only').checked;
     if (content.disabled) content.checked = false;
 
     if (state.view === 'system') {
       renderSystemTelemetry(st);
-      if (reconnected || (previous && previous.config_revision !== st.config_revision)) loadSystemView();
-      else updateModelHealth(st.model_health);
+      if (reconnected || (previous && previous.config_revision !== st.config_revision)) await loadSystemView();
+      else models.health(st.model_health, st.ready_embeddings, st.model_diagnostics);
     }
     if (state.view === 'folders') loadFolders(true);
     if (state.view === 'connect') renderConnectView();
@@ -347,7 +356,7 @@ async function runSearch(append = false) {
 
     if (controller.signal.aborted) return;
     if (res.degradation_reason) {
-      banner.textContent = res.degradation_reason;
+      banner.innerHTML = `${esc(res.degradation_reason)} <button class="text-btn" data-go="system">Review models</button>`;
       banner.classList.remove('hidden');
     } else {
       banner.classList.add('hidden');
@@ -380,7 +389,9 @@ async function runSearch(append = false) {
     $('load-more-wrap').classList.toggle('hidden', !state.nextCursor);
   } catch (err) {
     if (controller.signal.aborted) return;
-    banner.textContent = err.message;
+    banner.innerHTML =
+      esc(err.message) +
+      (state.mode === 'semantic' ? ' <button class="text-btn" data-go="system">Review models</button>' : '');
     banner.classList.remove('hidden');
     $('search-meta-text').textContent = 'Search failed';
     if (!append) {
@@ -917,8 +928,8 @@ async function loadFolders(background = false) {
             </div>
 
             <div class="folder-toggles">
-              ${[state.status?.active_summarizer, state.status?.active_embeddings]
-                .filter(Boolean)
+              <span class="muted-text">Model access · <button class="text-btn" data-go="system">Manage models</button></span>
+              ${activeModels(state.status)
                 .map((model) => {
                   const granted = fd.grants.some(
                     (g) => g.profile_rowid === model.profile_rowid && g.max_payload === 'selected_content'
@@ -931,7 +942,9 @@ async function loadFolders(background = false) {
                       : 'AI summaries';
                   return `<label class="checkbox-row">
                   <input type="checkbox" data-toggle-content="${esc(st.root_id)}" data-profile="${model.profile_rowid}" ${granted ? 'checked' : ''} ${fd.names_only ? 'disabled' : ''}>
-                  <span>Allow ${esc(model.model_id)} to receive ${content}</span>
+                  <span>Allow ${esc(routeLabel(state.status, model))} to receive ${content}
+                    <small class="model-route">${esc(model.model_id)} · ${esc(model.endpoint)}</small>
+                  </span>
                 </label>`;
                 })
                 .join('')}
@@ -1090,10 +1103,9 @@ function bindFolderEvents(cont) {
 async function openAddFolderModal() {
   const dlg = $('modal-add-folder');
   $('add-folder-form').reset();
-  $('folder-allow-content').disabled = !state.status?.active_summarizer && !state.status?.active_embeddings;
+  $('folder-allow-content').disabled = !activeModels(state.status).length;
   $('folder-names-only').onchange = (e) => {
-    $('folder-allow-content').disabled =
-      e.target.checked || (!state.status?.active_summarizer && !state.status?.active_embeddings);
+    $('folder-allow-content').disabled = e.target.checked || !activeModels(state.status).length;
     if (e.target.checked) $('folder-allow-content').checked = false;
   };
   dlg.showModal();
@@ -1207,16 +1219,19 @@ function renderConnectView(refresh = false) {
 
 // --- System & Models View ---
 async function loadSystemView() {
+  const request = ++systemRequest;
   if (state.status) renderSystemTelemetry(state.status);
-  try {
-    const [mc, aud] = await Promise.all([api('/api/models'), api('/api/audit')]);
-    renderModelsList(mc);
-    renderAuditTable(aud.events || []);
-  } catch (err) {
+  const [mc, aud] = await Promise.allSettled([api('/api/models'), api('/api/audit')]);
+  if (request !== systemRequest) return;
+  if (mc.status === 'fulfilled') models.render(mc.value);
+  else {
+    $('btn-add-model').disabled = true;
     $('models-list').innerHTML =
-      '<p class="warn-text">Could not load model profiles. <button id="reload-profiles" class="text-btn">Try again</button></p>';
+      '<p class="warn-text">Could not load models. <button id="reload-profiles" class="text-btn">Try again</button></p>';
     $('reload-profiles').onclick = loadSystemView;
   }
+  if (aud.status === 'fulfilled') renderAuditTable(aud.value.events || []);
+  else $('audit-tbody').innerHTML = '<tr><td colspan="5" class="warn-text">Could not load history.</td></tr>';
 }
 
 function renderSystemTelemetry(st) {
@@ -1231,94 +1246,11 @@ function renderSystemTelemetry(st) {
     ? `Next scan · ${localTime(st.next_scan_at)}`
     : 'No upcoming scans';
   const health = [...(st.degraded_reasons || [])];
-  if (st.active_embeddings && st.serving_generation?.profile_rowid !== st.active_embeddings.profile_rowid)
-    health.push('Waiting for the selected embedding model to finish indexing.');
+  if (st.active_embeddings && !st.ready_embeddings?.length)
+    health.push('Keyword search is available while the embedding indexes are prepared.');
   $('system-health').innerHTML = health.length
     ? health.map((r) => `<p>${esc(r)}</p>`).join('')
-    : '<p>All configured services are available.</p>';
-}
-
-function updateModelHealth(snapshots) {
-  for (const health of snapshots || []) {
-    const field = $('models-list').querySelector(`[data-health="${health.profile_rowid}"]`);
-    if (!field) continue;
-    const healthy = health.status === 'healthy';
-    field.classList.toggle('accent-text', healthy);
-    field.classList.toggle('warn-text', !healthy);
-    field.textContent = healthy
-      ? `Connected · ${health.latency_ms} ms${health.dimensions ? ` · ${health.dimensions} dimensions` : ''}`
-      : titleCase(health.status);
-  }
-}
-
-function renderModelsList(mc) {
-  const el = $('models-list');
-  if (!mc.profiles || !mc.profiles.length) {
-    el.innerHTML =
-      '<p class="muted-text">Local extraction and keyword search work without a model. Add a vision model for image analysis or an embedding model to search by meaning.</p>';
-    return;
-  }
-
-  el.innerHTML = mc.profiles
-    .map((p) => {
-      const isActive =
-        (p.role === 'summarizer' && mc.active_summarizer_rowid === p.profile_rowid) ||
-        (p.role === 'embeddings' && mc.active_embeddings_rowid === p.profile_rowid);
-      return `
-        <div class="model-row ${isActive ? 'is-active' : ''}">
-          <div class="model-info">
-            <div class="model-name-row">
-              <strong>${esc(p.profile_id)}</strong>
-              <span class="muted-text">${esc(titleCase(p.role))} · v${p.profile_revision}</span>
-              ${isActive ? '<span class="badge badge-accent">Active</span>' : ''}
-            </div>
-            <div class="model-endpoint mono">${esc(p.model_id)} · ${esc(p.adapter)}</div>
-            <div class="model-endpoint mono">${esc(p.endpoint)}</div>
-            <span class="muted-text" data-health="${p.profile_rowid}">Untested</span>
-          </div>
-          <div class="model-actions">
-            <button type="button" class="btn btn-secondary btn-sm" data-test-model="${p.profile_rowid}">Test</button>
-            ${isActive ? '' : `<button type="button" class="btn btn-primary btn-sm" data-activate-model="${p.profile_rowid}">Activate</button>`}
-          </div>
-        </div>`;
-    })
-    .join('');
-
-  updateModelHealth(mc.health);
-  el.querySelectorAll('[data-test-model]').forEach((btn) => {
-    btn.onclick = async () => {
-      btn.disabled = true;
-      btn.textContent = 'Testing…';
-      try {
-        const res = await api(`/api/models/${btn.dataset.testModel}/test`, { method: 'POST' });
-        toast(res.ok ? `OK (${res.latency_ms}ms): ${res.detail}` : `Failed: ${res.detail}`, res.ok ? 'ok' : 'err');
-        loadSystemView();
-      } catch (err) {
-        toast(err.message, 'err');
-      } finally {
-        btn.disabled = false;
-        btn.textContent = 'Test';
-      }
-    };
-  });
-
-  el.querySelectorAll('[data-activate-model]').forEach((btn) => {
-    btn.onclick = async () => {
-      try {
-        if (
-          !confirm(
-            'Activate this model? Existing permissions apply. Where previews are allowed, a vision model can receive images and document previews automatically.'
-          )
-        )
-          return;
-        await api(`/api/models/${btn.dataset.activateModel}/activate`, { method: 'POST' });
-        toast('Model profile activated. Review preview permissions in Folders.');
-        refreshStatus();
-      } catch (err) {
-        toast(err.message, 'err');
-      }
-    };
-  });
+    : '<p>The service is running.</p>';
 }
 
 function renderAuditTable(events) {
@@ -1427,6 +1359,7 @@ function bindEvents() {
         method: 'POST',
         body: JSON.stringify({
           path: state.browsePath,
+          config_revision: state.status?.config_revision,
           label: $('folder-label-input').value.trim(),
           allow_content: $('folder-allow-content').checked,
           names_only: $('folder-names-only').checked,
@@ -1443,6 +1376,7 @@ function bindEvents() {
       if (state.view === 'search') runSearch(false);
     } catch (err) {
       if (request === browseRequest) add.disabled = false;
+      if (err.status === 409) await refreshStatus();
       toast(err.message, 'err');
     }
   });
@@ -1572,60 +1506,6 @@ function bindEvents() {
   });
   $('btn-copy-mcp').addEventListener('click', async () => {
     await copyText($('mcp-snippet-code').textContent, 'Copied MCP configuration');
-  });
-
-  // System actions
-  $('btn-add-model').addEventListener('click', () => {
-    $('add-model-form').reset();
-    $('model-role').dispatchEvent(new Event('change'));
-    $('modal-add-model').showModal();
-  });
-  $('model-role').addEventListener('change', (e) => {
-    const ad = $('model-adapter');
-    const embeddings = e.target.value === 'embeddings';
-    for (const opt of ad.options) opt.disabled = (opt.value === 'openai_chat') === embeddings;
-    if (ad.selectedOptions[0].disabled) ad.value = embeddings ? 'openai_embeddings' : 'openai_chat';
-    $('model-vision').closest('label').classList.toggle('hidden', embeddings);
-    ad.dispatchEvent(new Event('change'));
-  });
-  $('model-adapter').onchange = () => {
-    const route = {
-      openai_chat: 'v1/chat/completions',
-      openai_embeddings: 'v1/embeddings',
-      nemotron_v2: 'v2/embed',
-    }[$('model-adapter').value];
-    $('model-endpoint').placeholder = 'http://localhost:8000/' + route;
-  };
-  $('add-model-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const save = e.currentTarget.querySelector('[type=submit]');
-    if (save.disabled) return;
-    save.disabled = true;
-    save.textContent = 'Saving…';
-    try {
-      const role = $('model-role').value;
-      const modalities = role === 'summarizer' ? ($('model-vision').checked ? ['text', 'image'] : ['text']) : [];
-      await api('/api/models', {
-        method: 'POST',
-        body: JSON.stringify({
-          role,
-          adapter: $('model-adapter').value,
-          profile_id: $('model-profile-id').value.trim(),
-          endpoint: $('model-endpoint').value.trim(),
-          model_id: $('model-id').value.trim(),
-          modalities,
-          activate: $('model-activate').checked,
-        }),
-      });
-      $('modal-add-model').close();
-      toast('Model profile saved');
-      refreshStatus();
-    } catch (err) {
-      toast(err.message, 'err');
-    } finally {
-      save.disabled = false;
-      save.textContent = 'Save profile';
-    }
   });
 
   // Global keyboard shortcuts: '/' focuses search, 'Escape' closes drawer

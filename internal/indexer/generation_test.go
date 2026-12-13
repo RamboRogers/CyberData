@@ -138,3 +138,82 @@ func TestOfflineReplacementDoesNotUseServingGeneration(t *testing.T) {
 		t.Fatalf("inactive generation jobs must be dormant: %+v, %v", q, err)
 	}
 }
+
+func TestEmbeddingFallbacksBackfillIndependently(t *testing.T) {
+	e, dir := testEngine(t)
+	ctx := t.Context()
+	f := addFile(t, e, dir, "file.txt", "preview")
+	if err := e.Store.SaveSampleAndFacts(ctx, f.FileRowID, 1, store.SampleRecord{Method: "text", SampleHash: "hash", ExtractorVersion: "test"}, nil, "ready"); err != nil {
+		t.Fatal(err)
+	}
+	chat := activate(t, e, "summarizer", "openai_chat", "http://example.invalid")
+	if err := e.Store.SaveSummary(ctx, store.SummaryRecord{FileRowID: f.FileRowID, FileRevision: 1, ProfileRowID: chat.ProfileRowID, SummaryPromptVersion: "version", SummaryInputHash: "hash", ContentSummary: "private summary"}); err != nil {
+		t.Fatal(err)
+	}
+	var summaries atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var input struct {
+			Model string
+			Texts []string
+			Type  string `json:"input_type"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil || len(input.Texts) != 1 {
+			t.Error("bad request", input, err)
+			return
+		}
+		if input.Model == "offline" {
+			w.WriteHeader(503)
+			return
+		}
+		if input.Type == "document" && input.Texts[0] == "private summary" {
+			if input.Model != "permitted" {
+				t.Error("summary sent to names-only model", input.Model)
+			}
+			summaries.Add(1)
+		}
+		fmt.Fprint(w, `{"embeddings":{"float":[[0,1]]}}`)
+	}))
+	t.Cleanup(server.Close)
+	var ids []int64
+	// More models than embedding slots. Failure to probe the primary must
+	// neither block later indexes nor enroll the inactive saved profile.
+	for i, name := range []string{"offline", "one", "two", "three", "permitted", "saved"} {
+		placement := "fallback"
+		if i == 0 {
+			placement = "primary"
+		} else if name == "saved" {
+			placement = "saved"
+		}
+		p, err := e.Store.AddModelProfile(ctx, 0, store.ModelProfile{Role: "embeddings", Adapter: "nemotron_v2", ProfileID: name, ModelID: name, Approved: true, Endpoint: server.URL}, placement, "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, p.ProfileRowID)
+		if name == "permitted" {
+			if err := e.Store.SetActiveGrants(ctx, "r", p.ProfileRowID, true, "test"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	runWorkers(t, e)
+	waitForQueue(t, e, func(q store.QueueStats) bool {
+		ready, _ := e.Store.ReadyEmbeddings(ctx)
+		return len(ready) == 4 && q.Done == 5 && q.Queued+q.Leased == 0
+	})
+	g, err := e.Store.ActiveGeneration(ctx)
+	if err != nil || g == nil || g.ProfileRowID != ids[1] || summaries.Load() != 1 {
+		t.Fatal("wrong fallback or grant", g, summaries.Load(), err)
+	}
+	if _, ok := e.Models.GetHealth(ids[5]); ok {
+		t.Fatal("inactive model was probed")
+	}
+	if _, err := e.Store.SetModelChain(ctx, 0, "embeddings", nil, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if q, err := e.Store.GetQueueStats(ctx); err != nil || q.Done+q.Queued+q.Dead+q.Leased != 0 {
+		t.Fatalf("disabled indexes still counted: %+v %v", q, err)
+	}
+	if _, err := e.Store.EnsureEmbeddingGeneration(ctx, ids[0], "stale", 2, filenameRecipe, summaryRecipe, queryRecipe); err != store.ErrRevisionConflict {
+		t.Fatal("late synthetic probe reactivated disabled role", err)
+	}
+}

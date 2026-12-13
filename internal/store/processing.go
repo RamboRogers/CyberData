@@ -11,6 +11,32 @@ import (
 	"fmt"
 )
 
+// Jobs are keyed to the primary, even if only a fallback can receive
+// previews. A one-page request instead names one specific vision model.
+const previewRoutes = `
+ SELECT g.root_id, s.summarizer_profile_rowid AS primary_id, m.priority,
+     CASE WHEN json_type(p.options_json,'$.modalities')='array'
+       AND EXISTS(SELECT 1 FROM json_each(p.options_json,'$.modalities') WHERE value='image' COLLATE NOCASE)
+       THEN p.profile_rowid END AS vision_id
+ FROM root_model_grants g
+ JOIN model_routes m ON m.role='summarizer' AND m.profile_rowid=g.profile_rowid
+ JOIN model_profiles p ON p.profile_rowid=g.profile_rowid AND p.approved
+ JOIN settings s ON s.singleton=1
+ WHERE g.max_payload='selected_content' AND s.summarizer_profile_rowid IS NOT NULL`
+
+const previewRoots = `SELECT root_id,primary_id,MAX(vision_id) IS NOT NULL AS vision
+    FROM (` + previewRoutes + `) GROUP BY root_id`
+
+func (s *Store) PreviewRoute(ctx context.Context, rootID string) (primaryID, visionID int64, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT primary_id, COALESCE(vision_id,0)
+        FROM (`+previewRoutes+`) WHERE root_id=? ORDER BY vision_id IS NULL, priority LIMIT 1`, rootID).
+		Scan(&primaryID, &visionID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, 0, nil
+	}
+	return
+}
+
 // The inventory walk determines eligibility. The model can recommend
 // enrichment, but it cannot suppress a local preview or grant itself access.
 func (s *Store) QueueMissingPreviews(ctx context.Context, rootID string, labels map[int64]bool) (int, error) {
@@ -20,7 +46,17 @@ func (s *Store) QueueMissingPreviews(ctx context.Context, rootID string, labels 
 // A nil selection includes the entire folder. Watcher and periodic checks
 // can restrict the same policy and job checks to changed rows.
 func (s *Store) QueuePreviews(ctx context.Context, rootID string, labels map[int64]bool, selected []int64) (int, error) {
-	args := []any{rootID}
+	var labeled []int64
+	for id, enabled := range labels {
+		if enabled {
+			labeled = append(labeled, id)
+		}
+	}
+	ids, err := json.Marshal(labeled)
+	if err != nil {
+		return 0, err
+	}
+	args := []any{string(ids), rootID}
 	scope := ""
 	if selected != nil {
 		if len(selected) == 0 {
@@ -41,36 +77,46 @@ func (s *Store) QueuePreviews(ctx context.Context, rootID string, labels map[int
 	}
 	defer tx.Rollback()
 
-	// Upgrade incomplete work once per revision. Respect an explicit cancel.
-	// Pin visual work to the approved destination at enqueue time.
+	// Local previews may predate the first model or its content grant.
+	// Upgrade unsummarized selections once without replaying an explicitly
+	// cancelled or failed job. Only a permitted vision route can upgrade images.
 	rows, err := tx.QueryContext(ctx, `
- SELECT f.file_rowid, f.file_revision, COALESCE(p.profile_rowid,0)
+ WITH routes AS (`+previewRoots+`), labels AS (SELECT value FROM json_each(?))
+ SELECT f.file_rowid, f.file_revision, COALESCE(p.primary_id,0),
+   COALESCE(sa.method IN ('image_preview','iwork_preview') AND p.vision,0)
  FROM files f JOIN roots r ON r.root_id=f.root_id
  LEFT JOIN samples sa ON sa.file_rowid=f.file_rowid AND sa.file_revision=f.file_revision
  LEFT JOIN summaries su ON su.file_rowid=f.file_rowid AND su.file_revision=f.file_revision
- LEFT JOIN root_model_grants g ON g.root_id=f.root_id AND g.max_payload='selected_content'
-     AND g.profile_rowid=(SELECT summarizer_profile_rowid FROM settings WHERE singleton=1)
- LEFT JOIN model_profiles p ON p.profile_rowid=g.profile_rowid AND p.approved
+ LEFT JOIN routes p ON p.root_id=f.root_id
  WHERE f.root_id=? `+scope+` AND r.health IN ('ready','degraded') AND `+jobFilePolicy+`
  AND NOT EXISTS(SELECT 1 FROM index_jobs j WHERE j.file_rowid=f.file_rowid AND j.file_revision=f.file_revision
      AND j.kind='refresh_file' AND (j.state IN ('queued','leased') OR `+cancelledJob+` OR
-     (j.pipeline_key LIKE 'portable-v1:%' AND (j.state='dead' OR j.pipeline_key<>'portable-v1:local' OR p.profile_rowid IS NULL))))
- AND (sa.file_rowid IS NULL OR f.index_state IN ('unsupported','pending','failed')
-   OR (sa.method IN ('pdf_text','pdf_text_v2','docx_blocks','pptx_slides','html_text','image_metadata','iwork_metadata')
-       AND COALESCE(sa.sample_tokens,0)=0 AND su.file_rowid IS NULL)
-   OR (p.profile_rowid IS NOT NULL AND sa.method IN ('image_preview','iwork_preview') AND su.file_rowid IS NULL)
-   OR EXISTS(SELECT 1 FROM index_jobs j WHERE j.file_rowid=f.file_rowid AND j.file_revision=f.file_revision
-        AND j.state='dead' AND j.kind='refresh_file' AND j.error_code IN ('extract_timeout','extract_failed','extract_crash','extract_budget','pdf_unreadable')))
+     (j.pipeline_key LIKE 'portable-v1:%' AND j.state='dead')))
+ AND (
+   (sa.file_rowid IS NOT NULL AND su.file_rowid IS NULL AND p.primary_id IS NOT NULL AND
+      CASE WHEN sa.method IN ('image_preview','iwork_preview') THEN p.vision
+           ELSE f.file_rowid IN (SELECT value FROM labels) END)
+   OR (NOT EXISTS(SELECT 1 FROM index_jobs j WHERE j.file_rowid=f.file_rowid AND j.file_revision=f.file_revision
+       AND j.kind='refresh_file' AND j.pipeline_key LIKE 'portable-v1:%'
+       AND (j.pipeline_key<>'portable-v1:local' OR p.primary_id IS NULL))
+     AND (sa.file_rowid IS NULL OR f.index_state IN ('unsupported','pending','failed')
+       OR (sa.method IN ('pdf_text','pdf_text_v2','docx_blocks','pptx_slides','html_text','image_metadata','iwork_metadata')
+           AND COALESCE(sa.sample_tokens,0)=0 AND su.file_rowid IS NULL)
+       OR EXISTS(SELECT 1 FROM index_jobs j WHERE j.file_rowid=f.file_rowid AND j.file_revision=f.file_revision
+         AND j.state='dead' AND j.kind='refresh_file' AND j.error_code IN ('extract_timeout','extract_failed','extract_crash','extract_budget','pdf_unreadable')))))
  ORDER BY f.size_bytes, f.file_rowid`, args...)
 	if err != nil {
 		return 0, err
 	}
 	defer rows.Close()
-	type item struct{ row, rev, profile int64 }
+	type item struct {
+		row, rev, profile int64
+		vision            bool
+	}
 	var batch []item
 	for rows.Next() {
 		var r item
-		if err := rows.Scan(&r.row, &r.rev, &r.profile); err != nil {
+		if err := rows.Scan(&r.row, &r.rev, &r.profile, &r.vision); err != nil {
 			return 0, err
 		}
 		batch = append(batch, r)
@@ -79,21 +125,30 @@ func (s *Store) QueuePreviews(ctx context.Context, rootID string, labels map[int
 		return 0, err
 	}
 	now := NowMs()
+	queued := 0
 	for _, r := range batch {
 		key := "portable-v1:local"
 		if r.profile != 0 {
 			key = fmt.Sprintf("portable-v1:p%d", r.profile)
-			if labels[r.row] {
+			if r.vision {
+				key += ":vision"
+			} else if labels[r.row] {
 				key += ":label"
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `
+		res, err := tx.ExecContext(ctx, `
     INSERT INTO index_jobs(file_rowid,file_revision,kind,pipeline_key,state,run_after,updated_at)
-    VALUES(?,?,'refresh_file',?,'queued',?,?) ON CONFLICT DO NOTHING`, r.row, r.rev, key, now, now); err != nil {
+    VALUES(?,?,'refresh_file',?,'queued',?,?) ON CONFLICT DO NOTHING`, r.row, r.rev, key, now, now)
+		if err != nil {
 			return 0, err
 		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return 0, err
+		}
+		queued += int(n)
 	}
-	return len(batch), tx.Commit()
+	return queued, tx.Commit()
 }
 
 func supersedeOldFailures(ctx context.Context, tx *sql.Tx, id, rev int64) error {
