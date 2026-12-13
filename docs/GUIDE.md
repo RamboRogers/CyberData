@@ -171,7 +171,7 @@ Both roles are optional. Choose **Embeddings** to search by meaning or **Summari
 
 ### Connect a model
 
-1. Start your model server. Open [**Models & System**](http://127.0.0.1:8766/#system) and choose **Add model**. If the controls below are missing, [update the service](#upgrading-an-existing-installation) with a build from this checkout.
+1. Start your model server. Open [**Models & System**](http://127.0.0.1:8766/#system) and choose **Add model**. If the controls below are missing, [update the service](#upgrading-an-existing-installation) to [CyberData 0.2.3](https://github.com/RamboRogers/CyberData/releases/tag/v0.2.3) or later.
 2. Choose the **Role** and **API format**, then enter the **Server URL** as seen from the computer running CyberData. For example, `http://127.0.0.1:8000` points to a server on that computer. CyberData adds the path for the selected format. You can also paste a full endpoint.
 3. If the server requires a bearer token, open **API key settings** and enter the [environment variable name](#servers-that-require-an-api-key).
 4. Click **Find models** to list IDs from `/v1/models`. Pick a model that supports the role. If the server has no listing, enter its exact **Model ID** manually. The optional **Display name** helps distinguish servers that offer the same ID.
