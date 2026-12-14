@@ -46,27 +46,21 @@ If you run the standalone service, start it as your regular user. Open [CyberDat
 
 ### Omarchy
 
-To install CyberData 2.2.4 and start its service on Omarchy, run this one-liner.
+Install CyberData 2.2.4 and the [Omarchy Quattro bar plugin](https://github.com/RamboRogers/omarchy-cyberdata) in one command. Review the plugin source before accepting Omarchy’s prompt.
 
 ```sh
-omarchy pkg add go python && CGO_ENABLED=0 GOBIN="$HOME/.local/bin" go install -trimpath github.com/RamboRogers/cyberdata/v2/cmd/cyberdata@v2.2.4 && "$HOME/.local/bin/cyberdata" serve
+omarchy pkg add go python && CGO_ENABLED=0 GOBIN="$HOME/.local/bin" go install -trimpath github.com/RamboRogers/cyberdata/v2/cmd/cyberdata@v2.2.4 && omarchy plugin add https://github.com/RamboRogers/omarchy-cyberdata.git --enable --section right
 ```
 
-For the [Omarchy Quattro bar plugin](omarchy/README.md), open a second terminal in this checkout. Install the bundled widget once with the following commands. The directory creation step protects an existing installation.
+If you already have CyberData and Python 3, install just the widget.
 
 ```sh
-plugin="$HOME/.config/omarchy/plugins/io.github.ramborogers.cyberdata"
-omarchy plugin validate ./omarchy &&
-  mkdir -p "$(dirname "$plugin")" &&
-  mkdir "$plugin" &&
-  cp -R omarchy/. "$plugin/" &&
-  omarchy-shell shell rescanPlugins &&
-  omarchy plugin enable io.github.ramborogers.cyberdata --section right
+omarchy plugin add https://github.com/RamboRogers/omarchy-cyberdata.git --enable --section right
 ```
 
 Click the lens and choose **Folders** to select what to index. If the service is offline, choose **Start local service** first. Right-click the lens to search. The menu shows indexing progress and the next scan, with shortcuts to pause, resume, rescan and retry failed jobs.
 
-Remove the widget with `omarchy plugin remove io.github.ramborogers.cyberdata`. A local copy does not receive Git updates.
+Update the widget with `omarchy plugin update io.github.ramborogers.cyberdata` or remove it with `omarchy plugin remove io.github.ramborogers.cyberdata`. For a service-only installation, follow the Linux instructions below.
 
 ### Linux
 
