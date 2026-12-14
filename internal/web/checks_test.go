@@ -10,11 +10,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/RamboRogers/cyberdata/internal/config"
-	"github.com/RamboRogers/cyberdata/internal/indexer"
-	"github.com/RamboRogers/cyberdata/internal/models"
-	"github.com/RamboRogers/cyberdata/internal/service"
-	"github.com/RamboRogers/cyberdata/internal/store"
+	"github.com/RamboRogers/cyberdata/v2/internal/config"
+	"github.com/RamboRogers/cyberdata/v2/internal/indexer"
+	"github.com/RamboRogers/cyberdata/v2/internal/models"
+	"github.com/RamboRogers/cyberdata/v2/internal/service"
+	"github.com/RamboRogers/cyberdata/v2/internal/store"
 )
 
 func TestCheckProfileRoute(t *testing.T) {
@@ -31,7 +31,8 @@ func TestCheckProfileRoute(t *testing.T) {
 	mux := srv.Handler()
 	set := func(id, body string, operator bool, want int) {
 		t.Helper()
-		req := httptest.NewRequest("PUT", "/api/folders/"+id+"/check-profile", strings.NewReader(body))
+		req := httptest.NewRequest("PUT", "http://127.0.0.1:8766/api/folders/"+id+"/check-profile", strings.NewReader(body))
+		req.RemoteAddr = "127.0.0.1:54321"
 		if operator {
 			req.AddCookie(&http.Cookie{Name: "cyberdata_session", Value: srv.sessionVal})
 			req.Header.Set("X-CyberData-CSRF", srv.csrfToken)
@@ -57,7 +58,9 @@ func TestCheckProfileRoute(t *testing.T) {
 	set("work", `{"profile":"custom","interval_minutes":1440}`, true, 200)
 	set("work", `{"profile":"efficient"}`, true, 200)
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/api/folders", nil))
+	req := httptest.NewRequest("GET", "http://127.0.0.1:8766/api/folders", nil)
+	req.RemoteAddr = "127.0.0.1:54321"
+	mux.ServeHTTP(rec, req)
 	var res struct{ Folders []service.FolderDetail }
 	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil || len(res.Folders) != 1 ||
 		res.Folders[0].Stats.Check.Profile != "efficient" || res.Folders[0].Stats.Check.IntervalMinutes != 60 {

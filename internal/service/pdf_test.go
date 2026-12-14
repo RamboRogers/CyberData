@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/RamboRogers/cyberdata/internal/store"
+	"github.com/RamboRogers/cyberdata/v2/internal/store"
 )
 
 func TestPagePermissionIsPinnedToFolderProfileAndRevision(t *testing.T) {

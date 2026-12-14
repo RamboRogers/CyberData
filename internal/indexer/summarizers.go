@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/RamboRogers/cyberdata/internal/models"
-	"github.com/RamboRogers/cyberdata/internal/store"
+	"github.com/RamboRogers/cyberdata/v2/internal/models"
+	"github.com/RamboRogers/cyberdata/v2/internal/store"
 )
 
 // Snapshot only the destinations permitted to receive this payload. A
@@ -23,7 +23,7 @@ type summaryRoute struct {
 func (r summaryRoute) accepts(pipeline string) bool {
 	key := fmt.Sprintf(":p%d", r.primary)
 	switch pipeline {
-	case "portable-v1" + key, "portable-v1" + key + ":label", "portable-v1" + key + ":vision", "label_selected" + key, "label_selected" + key + ":manual":
+	case "media-v1" + key + ":vision", "portable-v1" + key, "portable-v1" + key + ":label", "portable-v1" + key + ":vision", "label_selected" + key, "label_selected" + key + ":manual":
 		return true
 	}
 	return false

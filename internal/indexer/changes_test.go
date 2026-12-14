@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/RamboRogers/cyberdata/internal/store"
+	"github.com/RamboRogers/cyberdata/v2/internal/store"
 )
 
 func watchNow(t *testing.T, e *Engine, paths ...string) {
@@ -147,6 +147,51 @@ func TestWatcherScopedWritesMovesAndSafety(t *testing.T) {
 	}
 	if _, err := os.Stat(ignored); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestTemporarySavesAppearOnlyAfterRename(t *testing.T) {
+	e, dir := testEngine(t)
+	ctx := t.Context()
+	if err := os.Mkdir(filepath.Join(dir, "draft.download"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	var paths []string
+	for _, name := range []string{"map.svg.part", "draft.download/file.txt", "~$agenda.docx", ".~lock.schedule.ods#", ".draft.md.swp"} {
+		path := filepath.Join(dir, name)
+		paths = append(paths, path)
+		if err := os.WriteFile(path, []byte("<svg><text>Harbor</text></svg>"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if out := (sampleRequest{Root: dir, RelativePath: name, Operation: "read"}).sample(); out.Code != "unsafe_file" {
+			t.Fatal("opened temporary file", name, out)
+		}
+	}
+	watchNow(t, e, paths...)
+	for _, trigger := range []string{"periodic", "manual"} {
+		if err := e.ScanRoot(ctx, "r", trigger); err != nil {
+			t.Fatal(err)
+		}
+		if files, err := e.Store.ListFilesInRoot(ctx, "r"); err != nil || len(files) != 0 {
+			t.Fatal("temporary inventory", files, err)
+		}
+		if q, err := e.Store.GetQueueStats(ctx); err != nil || q.Queued != 0 {
+			t.Fatal("temporary jobs", q, err)
+		}
+	}
+	final := filepath.Join(dir, "map.svg")
+	if err := os.Rename(paths[0], final); err != nil {
+		t.Fatal(err)
+	}
+	watchNow(t, e, paths[0], final)
+	runWorkers(t, e)
+	waitForQueue(t, e, func(q store.QueueStats) bool { return q.Done == 1 })
+	files, err := e.Store.ListFilesInRoot(ctx, "r")
+	if err != nil || len(files) != 1 || files[0].Filename != "map.svg" || files[0].FileFamily != "image" {
+		t.Fatal("final inventory", files, err)
+	}
+	if hits, err := e.Store.SearchLexical(ctx, "Harbor", store.SearchFilter{FileFamily: "image"}, 10); err != nil || len(hits) != 1 {
+		t.Fatal("finished SVG", hits, err)
 	}
 }
 

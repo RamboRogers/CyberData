@@ -16,10 +16,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/RamboRogers/cyberdata/internal/mcpserver"
-	"github.com/RamboRogers/cyberdata/internal/models"
-	"github.com/RamboRogers/cyberdata/internal/service"
-	"github.com/RamboRogers/cyberdata/internal/store"
+	"github.com/RamboRogers/cyberdata/v2/internal/models"
+	"github.com/RamboRogers/cyberdata/v2/internal/service"
+	"github.com/RamboRogers/cyberdata/v2/internal/store"
 )
 
 //go:embed assets
@@ -29,6 +28,8 @@ type Server struct {
 	svc        *service.Service
 	csrfToken  string
 	sessionVal string
+	admin      *adminAuth
+	access     *Access
 }
 
 func NewServer(svc *service.Service) *Server {
@@ -53,11 +54,14 @@ func (s *Server) Handler() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 
-	// Opt-in authenticated Streamable HTTP MCP endpoint
-	mux.Handle("/mcp", mcpserver.NewHTTPHandler(s.svc))
+	// MCP is served exclusively on its own authenticated listener.
+	mux.Handle("/mcp", http.NotFoundHandler())
 
-	// Bootstrap session / CSRF token for loopback dashboard operator
+	// Remote sessions can only be created by a successful sign-in.
 	mux.HandleFunc("GET /api/session", s.handleSession)
+	if s.admin != nil {
+		mux.HandleFunc("POST /api/logout", s.admin.logout)
+	}
 
 	// Read-only API routes
 	mux.HandleFunc("GET /api/status", s.handleStatus)
@@ -94,6 +98,7 @@ func (s *Server) Handler() http.Handler {
 	s.registerActivityRoutes(mux)
 	s.registerPDFRoutes(mux)
 	s.registerProcessingRoutes(mux)
+	s.registerAccessRoutes(mux)
 
 	// Embedded dashboard static assets
 	subFS, _ := fs.Sub(assetsFS, "assets")
@@ -104,21 +109,31 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		if r.URL.Path == "/" || r.URL.Path == "/index.html" {
-			s.setSessionCookie(w)
-			data, err := assetsFS.ReadFile("assets/index.html")
-			if err != nil {
-				http.Error(w, "dashboard unavailable", http.StatusInternalServerError)
-				return
+			if s.admin == nil {
+				s.setSessionCookie(w)
 			}
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.Header().Set("Cache-Control", "no-store")
-			_, _ = w.Write(data)
+			servePage(w, "index.html")
+			return
+		}
+		if r.URL.Path == "/login.html" {
+			http.NotFound(w, r)
 			return
 		}
 		fileServer.ServeHTTP(w, r)
 	})
 
 	return s.securityHeaders(mux)
+}
+
+func servePage(w http.ResponseWriter, name string) {
+	data, err := assetsFS.ReadFile("assets/" + name)
+	if err != nil {
+		http.Error(w, "dashboard unavailable", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(data)
 }
 
 func (s *Server) setSessionCookie(w http.ResponseWriter) {
@@ -132,7 +147,14 @@ func (s *Server) setSessionCookie(w http.ResponseWriter) {
 }
 
 func (s *Server) securityHeaders(next http.Handler) http.Handler {
+	if s.admin != nil {
+		next = s.admin.protect(next)
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.admin == nil && !localDashboard(r) {
+			http.Error(w, "dashboard requires a loopback connection and host", http.StatusForbidden)
+			return
+		}
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			w.Header().Set("Cache-Control", "no-store")
 		}
@@ -144,6 +166,11 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 }
 
 func localDashboard(r *http.Request) bool {
+	// An authenticated remote listener on loopback is still remote. It must
+	// never inherit local privileges such as installing into the host's home.
+	if _, remote := remoteSession(r); remote {
+		return false
+	}
 	peer, _, _ := net.SplitHostPort(r.RemoteAddr)
 	host, _, err := net.SplitHostPort(r.Host)
 	if err != nil {
@@ -154,6 +181,16 @@ func localDashboard(r *http.Request) bool {
 
 func (s *Server) requireOperator(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.admin != nil {
+			// The remote gate checks session, origin and CSRF for every
+			// non-read method before it hands the request to this mux.
+			if _, ok := remoteSession(r); !ok {
+				writeErr(w, http.StatusUnauthorized, errSignIn)
+				return
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
 		// Validate Origin if sent by browser
 		if orig := r.Header.Get("Origin"); orig != "" {
 			origin, err := url.Parse(orig)
@@ -174,6 +211,17 @@ func (s *Server) requireOperator(next http.Handler) http.Handler {
 }
 
 func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
+	if s.admin != nil {
+		session, ok := remoteSession(r)
+		if !ok {
+			writeErr(w, http.StatusUnauthorized, errSignIn)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"csrf_token": session.csrf, "remote": true, "expires_at": session.expires.UnixMilli(),
+		})
+		return
+	}
 	s.setSessionCookie(w)
 	writeJSON(w, http.StatusOK, map[string]string{
 		"csrf_token": s.csrfToken,
@@ -186,11 +234,16 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	// Keep the request history on the dashboard, out of the MCP status response.
+	// Only the dashboard shows the listener and the union of all key scopes.
+	// Never serialize the HTTP configuration or its credential sources.
+	mcp := s.svc.Config.HTTPMCP
+	shared := s.sharedRoots()
 	writeJSON(w, http.StatusOK, struct {
 		*service.IndexStatus
 		Diagnostics []models.Diagnostic `json:"model_diagnostics"`
-	}{st, s.svc.Models.Diagnostics()})
+		MCPEndpoint string              `json:"http_mcp_endpoint,omitempty"`
+		MCPRoots    []string            `json:"http_mcp_roots,omitempty"`
+	}{st, s.svc.Models.Diagnostics(), mcp.Endpoint(), shared})
 }
 
 func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
@@ -271,6 +324,10 @@ func (s *Server) handleEnrichFile(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRevealFile(w http.ResponseWriter, r *http.Request) {
+	if s.admin != nil {
+		writeErr(w, http.StatusForbidden, errors.New("reveal in Finder is available only on the CyberData host"))
+		return
+	}
 	id := r.PathValue("id")
 	if err := s.svc.RevealInFinder(r.Context(), id); err != nil {
 		writeErr(w, http.StatusBadRequest, err)

@@ -8,8 +8,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/RamboRogers/cyberdata/internal/config"
-	"github.com/RamboRogers/cyberdata/internal/store"
+	"github.com/RamboRogers/cyberdata/v2/internal/config"
+	"github.com/RamboRogers/cyberdata/v2/internal/store"
 )
 
 func TestBootstrapModelLimits(t *testing.T) {
@@ -63,5 +63,32 @@ func TestBootstrapModelLimits(t *testing.T) {
 	p, err := st.GetLatestProfileByID(ctx, "summarizer", "chat")
 	if err != nil || p.Limits().PDFTokens != 4096 || p.Limits().MaxRetries != 0 || p.Limits().SummaryTokens != 400 {
 		t.Fatal(p, err)
+	}
+}
+
+func TestBootstrapValidatesExclusionsBeforeWriting(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "index.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	s := &Service{Store: st, Config: config.Defaults()}
+	s.Config.Roots = []config.RootConfig{{ID: "records", Path: t.TempDir()}}
+	ctx := t.Context()
+	for _, paths := range [][]string{{"../private"}, {"private", "private"}} {
+		s.Config.Roots[0].ExcludeSubfolders = paths
+		if err := s.BootstrapFromConfig(ctx); err == nil {
+			t.Fatalf("accepted invalid exclusions %v", paths)
+		}
+		if settings, err := st.GetSettings(ctx); err != nil || settings.ConfigRevision != 1 {
+			t.Fatal("invalid policy partially applied", settings, err)
+		}
+	}
+	s.Config.Roots[0].ExcludeSubfolders = []string{"private"}
+	if err := s.BootstrapFromConfig(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if paths, err := st.ExclusionPaths(ctx, "records"); err != nil || len(paths) != 1 || paths[0] != "private" {
+		t.Fatal(paths, err)
 	}
 }

@@ -14,11 +14,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/RamboRogers/cyberdata/internal/config"
-	"github.com/RamboRogers/cyberdata/internal/indexer"
-	"github.com/RamboRogers/cyberdata/internal/models"
-	"github.com/RamboRogers/cyberdata/internal/service"
-	"github.com/RamboRogers/cyberdata/internal/store"
+	"github.com/RamboRogers/cyberdata/v2/internal/config"
+	"github.com/RamboRogers/cyberdata/v2/internal/indexer"
+	"github.com/RamboRogers/cyberdata/v2/internal/models"
+	"github.com/RamboRogers/cyberdata/v2/internal/service"
+	"github.com/RamboRogers/cyberdata/v2/internal/store"
 )
 
 func modelDashboard(t *testing.T) func(method, path, body string, want int) []byte {

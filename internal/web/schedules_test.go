@@ -10,11 +10,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/RamboRogers/cyberdata/internal/config"
-	"github.com/RamboRogers/cyberdata/internal/indexer"
-	"github.com/RamboRogers/cyberdata/internal/models"
-	"github.com/RamboRogers/cyberdata/internal/service"
-	"github.com/RamboRogers/cyberdata/internal/store"
+	"github.com/RamboRogers/cyberdata/v2/internal/config"
+	"github.com/RamboRogers/cyberdata/v2/internal/indexer"
+	"github.com/RamboRogers/cyberdata/v2/internal/models"
+	"github.com/RamboRogers/cyberdata/v2/internal/service"
+	"github.com/RamboRogers/cyberdata/v2/internal/store"
 )
 
 func TestScheduleRoutes(t *testing.T) {
@@ -31,6 +31,7 @@ func TestScheduleRoutes(t *testing.T) {
 	request := func(method, path, body string, operator bool, want int) []byte {
 		t.Helper()
 		req := httptest.NewRequest(method, "http://127.0.0.1:8766"+path, strings.NewReader(body))
+		req.RemoteAddr = "127.0.0.1:54321"
 		if operator {
 			req.AddCookie(&http.Cookie{Name: "cyberdata_session", Value: srv.sessionVal})
 			req.Header.Set("X-CyberData-CSRF", srv.csrfToken)

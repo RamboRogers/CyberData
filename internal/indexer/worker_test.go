@@ -16,10 +16,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/RamboRogers/cyberdata/internal/config"
-	"github.com/RamboRogers/cyberdata/internal/models"
-	"github.com/RamboRogers/cyberdata/internal/policy"
-	"github.com/RamboRogers/cyberdata/internal/store"
+	"github.com/RamboRogers/cyberdata/v2/internal/config"
+	"github.com/RamboRogers/cyberdata/v2/internal/models"
+	"github.com/RamboRogers/cyberdata/v2/internal/policy"
+	"github.com/RamboRogers/cyberdata/v2/internal/store"
 )
 
 func testEngine(t *testing.T) (*Engine, string) {

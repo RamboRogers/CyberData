@@ -13,9 +13,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/RamboRogers/cyberdata/internal/models"
-	"github.com/RamboRogers/cyberdata/internal/service"
-	"github.com/RamboRogers/cyberdata/internal/store"
+	"github.com/RamboRogers/cyberdata/v2/internal/models"
+	"github.com/RamboRogers/cyberdata/v2/internal/service"
+	"github.com/RamboRogers/cyberdata/v2/internal/store"
 )
 
 func (s *Server) registerModelRoutes(mux *http.ServeMux) {
@@ -98,8 +98,8 @@ func readModelDraft(w http.ResponseWriter, r *http.Request, requireID bool) *mod
 		return nil
 	}
 	if d.APIKeyEnv != "" {
-		if !localDashboard(r) {
-			writeErr(w, http.StatusForbidden, errors.New("open the dashboard on the CyberData host using localhost to configure a model API key"))
+		if _, remote := remoteSession(r); !remote && !localDashboard(r) {
+			writeErr(w, http.StatusForbidden, errors.New("use the local dashboard or sign in as an administrator to configure a model API key"))
 			return nil
 		}
 		if !modelKeyName.MatchString(d.APIKeyEnv) {

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/RamboRogers/cyberdata/internal/store"
+	"github.com/RamboRogers/cyberdata/v2/internal/store"
 )
 
 // A worker can wait behind another image or correct a rejected preview.

@@ -9,7 +9,7 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/RamboRogers/cyberdata/internal/store"
+	"github.com/RamboRogers/cyberdata/v2/internal/store"
 )
 
 func (s *Server) registerScheduleRoutes(mux *http.ServeMux) {

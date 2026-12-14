@@ -1,12 +1,12 @@
 # CyberData operating guide
 
-[Overview and demo](../README.md) · [Installation](#start-cyberdata) · [Agent deployment](#search-with-an-agent) · [Local model setup](#manage-models) · [Privacy](#privacy-and-safeguards) · [Upgrades](#upgrading-an-existing-installation) · [Checks](#verification)
+[Overview and demo](../README.md) · [Installation](#start-cyberdata) · [Agent deployment](#search-with-an-agent) · [Remote MCP](REMOTE_MCP.md) · [Media library](MEDIA.md) · [Local model setup](#manage-models) · [Privacy](#privacy-and-safeguards) · [Upgrades](#upgrading-an-existing-installation) · [Checks](#verification)
 
 ## Start CyberData
 
 See the [Omarchy one-liner](../README.md#omarchy), [general Linux installation](../README.md#linux) or [Windows PowerShell instructions](../README.md#windows). For the source builds below, run commands from the project root.
 
-The standalone service runs in the foreground. Start it using the same account as your agent clients. Press **Ctrl+C** to stop it. The menu bar app and **Reveal in Finder** are specific to macOS.
+The standalone service runs in the foreground. Use the same account as your local stdio clients. For clients on other machines, follow the [remote MCP guide](REMOTE_MCP.md). Press **Ctrl+C** to stop it. The menu bar app and **Reveal in Finder** are specific to macOS.
 
 | Platform | Default index | Local MCP transport |
 | --- | --- | --- |
@@ -46,6 +46,29 @@ CyberData embeds the same PDFium WebAssembly engine in the Go executable on macO
 
 Automatic sampling defaults to the opening three pages, 2,048 estimated text tokens and 8 MiB of source reads. Each rendered image is at most 1,280 pixels on its long edge. Larger PDFs retain the portable text reader. Explicit page previews support documents up to 16 MiB. Find in File checks embedded text on up to 150 pages. Only retained, indexed VLM transcriptions are available to local page reads and find operations. They never trigger a fresh model call.
 
+### Documents and diagrams
+
+Use **Find in File** to locate a phrase, then open the matching range in **Read Source**. The dashboard and MCP use the same numbered units, starting at 1.
+
+| Format | File extensions | Read unit |
+| --- | --- | --- |
+| Word documents and templates | `.docx`, `.docm`, `.dotx`, `.dotm` | Text block |
+| Excel workbooks and templates | `.xlsx`, `.xlsm`, `.xltx`, `.xltm` | Worksheet row |
+| PowerPoint presentations, templates and shows | `.pptx`, `.pptm`, `.potx`, `.potm`, `.ppsx`, `.ppsm` | Slide |
+| OpenDocument text, spreadsheets, presentations, drawings and templates | `.odt`, `.ods`, `.odp`, `.odg`, `.ott`, `.ots`, `.otp`, `.otg` | Text block |
+| HTML and XHTML | `.html`, `.htm`, `.xhtml` | Text block |
+| SVG graphics | `.svg`, `.svgz` | Label or text block |
+
+SVG search includes titles, descriptions, text and accessibility labels. The inspector shows available dimensions and the view box. The reader skips scripts, styles, embedded HTML and external references. It does not render artwork or recognize letters converted to paths. An unlabeled drawing can still have file and shape metadata.
+
+CyberData previews legacy Excel and PowerPoint files and opening EPUB chapters without targeted reads. Pages and Numbers rely on embedded previews. CyberData skips `.key` files, including Keynote presentations, because the extension also identifies private keys.
+
+### Videos and photos
+
+[Media indexing](MEDIA.md) starts with local metadata. With content permission and a vision-capable summarizer, CyberData can describe ambiguous photos and selected frames. Set `sampling.ffmpeg_path` to enable video and HEIC, HEIF or AVIF previews. The inspector shows frame times and the reason visual analysis was skipped.
+
+CyberData skips large embedded metadata blocks when locating JPEG dimensions. For selected JPEGs, the default read allowance is 32 MiB across both passes. Photos over 40 megapixels keep their searchable metadata. The model receives a cleaned preview with a maximum long edge of 1,024 pixels. See [JPEG limits](MEDIA.md#resource-limits-and-remote-agents) to customize the allowance.
+
 ### Processing coverage
 
 **Activity** counts files by the outcome of processing their current revision. **Review skipped files** lists protected and unsupported inputs separately from retryable failures. A header-only preview records facts such as media duration or codec. A ZIP directory is a list of visible, permitted member names. Neither represents transcription of the contents. The service never unpacks arbitrary archives or executes scripts. File classes with proprietary encodings may remain unsupported.
@@ -53,6 +76,8 @@ Automatic sampling defaults to the opening three pages, 2,048 estimated text tok
 The first scan checks for files that lacked previews, including older unsupported Office documents, empty PDF samples, and previous extraction failures. It respects explicit filename-only rules, exclusions and cancellations. Existing usable text is retained. Previously failed jobs are retired only after the replacement succeeds or the input is classified as encrypted or unsupported. An unchanged revision with a recorded outcome does not generate repeated automatic attempts.
 
 ### Upgrading an existing installation
+
+**2.2.4 changes the HTTP listener.** The ordinary dashboard stays on loopback. For headless administration, use the [separate HTTPS dashboard](REMOTE_MCP.md#headless-quickstart). Move existing HTTP MCP clients and reverse proxies to the [dedicated MCP port](REMOTE_MCP.md#upgrading-and-troubleshooting). The default local stdio setup requires no changes.
 
 The daemon serves the dashboard. Updating only the menu app leaves an older daemon's dashboard and features in place. For an existing supervised service, make a consistent SQLite backup, stop the service, replace its executable with the new build and restart with the same arguments, environment and state directory. Preserve the old executable and the backup together for rollback. A replaced executable can prompt macOS to request Documents access again. Allow access for the service if the watched folder is under Documents. Use SQLite's `.backup` command for a live database. Do not copy a running database without its WAL.
 
@@ -113,7 +138,7 @@ The [MCP Go SDK](https://github.com/modelcontextprotocol/go-sdk) serves the same
 | `get_index_status` | Returns service health, freshness, per-root counts visible to the caller, and degraded search capabilities. |
 | `get_model_config`, `test_model_profile`, `set_model_profile` | Operator-only tools. Inspect redacted model configuration, test an approved profile on synthetic inputs, or activate it with an expected config revision. Not exposed to ordinary search clients. |
 
-Line, page, row, and slide selectors use 1-based starts. Time ranges or resized previews are only available via supported media extractors. Reads re-check root authorization, current exclusions, actual file access, and revision. If the file is still allowed but changed since discovery, the agent gets a revision error and can inspect it again before citing. Large reads are paginated and have server-enforced caps. We do not expose shell commands, writes to source files, raw SQL, or unrestricted downloads through MCP.
+Line, block, page, row and slide selectors use 1-based starts. Time ranges or resized previews are only available via supported media extractors. Reads re-check root authorization, current exclusions, actual file access, and revision. If the file is still allowed but changed since discovery, the agent gets a revision error and can inspect it again before citing. Large reads are paginated and have server-enforced caps. We do not expose shell commands, writes to source files, raw SQL, or unrestricted downloads through MCP.
 
 ### Manual MCP setup
 
@@ -157,7 +182,17 @@ claude mcp add --scope user --transport stdio cyberdata -- /absolute/path/to/cyb
 }
 ```
 
-For a client on another host, review [Privacy and safeguards](#privacy-and-safeguards) before using the optional HTTP transport.
+For clients on another machine, use [Remote MCP on a NAS or Linux server](REMOTE_MCP.md). **Remote access** shows the endpoints, CA fingerprint and key permissions. Expand **Folder IDs for YAML** for static configurations. **AI Connect** installs desktop clients and tests the local relay only on the local dashboard.
+
+## Temporary files
+
+CyberData skips temporary files before inventory, preview extraction and model requests. This also applies to names shown in ZIP directory previews.
+
+- Office owner and lock files include `~$Budget.xlsx`, `.~lock.Report.odt#`, `.laccdb` and `.ldb`. Word recovery files ending in `.asd` are skipped too.
+- Editor files include Vim swaps, Emacs locks and autosaves, names ending in `~`, and JetBrains temporary saves. InDesign and AutoCAD locks are also skipped.
+- Temporary and incomplete downloads include `.tmp`, `.temp`, `.part`, `.partial`, `.crdownload` and Safari `.download` bundles. The scanner skips macOS temporary and revision folders and the Dropbox cache.
+
+Matching uses names, so an unrelated file with the same suffix will also be skipped. Ordinary `.bak` backups, project lockfiles such as `Cargo.lock`, and folders named `Temp` or `Downloads` remain eligible. A save or rename to a regular filename makes the file eligible on the next check. On upgrade, CyberData removes matching entries and their derived data from the local index. The files on disk stay untouched.
 
 ## Excluding subfolders
 
@@ -181,7 +216,7 @@ Both roles are optional. Choose **Embeddings** to search by meaning or **Summari
 
 ### Servers that require an API key
 
-Set the key in the environment of the process that starts CyberData, then restart the service. On the CyberData host, open the loopback dashboard and enter only the variable name, such as `CYBERDATA_MODEL_LOCAL_KEY`. Dashboard names must start with `CYBERDATA_MODEL_` followed by uppercase letters, digits or underscores. Keep key values out of the dashboard, URLs and YAML.
+Set the key in the environment of the process that starts CyberData, then restart the service. In the local or authenticated remote dashboard, enter only the variable name, such as `CYBERDATA_MODEL_LOCAL_KEY`. Dashboard names must start with `CYBERDATA_MODEL_` followed by uppercase letters, digits or underscores. Keep key values out of the dashboard, URLs and YAML.
 
 If CyberData cannot find the variable, check how you started the service. A macOS menu bar app opened from Finder does not inherit variables set in your terminal. You can [start the standalone service](#start-cyberdata) from the terminal where you set the variable and connect the menu to it. The [first-run YAML](#configuration-example) also accepts existing environment variable names without the dashboard prefix.
 
@@ -251,6 +286,7 @@ sampling:
   max_text_tokens: 2048
   max_pdf_pages: 3
   max_source_bytes: 8388608
+  max_jpeg_source_bytes: 33554432
 models:
   summarizer:
     active_profile: local-chat
@@ -283,15 +319,15 @@ The `limits` block is optional per profile. Omitted fields use the [defaults abo
 ./bin/cyberdata serve --config /absolute/path/to/cyberdata.yaml
 ```
 
-The service imports model profiles, watched folders and the daily rule into a new index. Once imported, manage these settings from the dashboard. Changing the bootstrap file will not override the saved settings. The [example configuration](cyberdata.example.yaml) also shows separate profile IDs and a named time zone.
+The service imports model profiles, watched folders and the daily rule into a new index. Once imported, manage these settings from the dashboard. Changing the bootstrap file will not override the saved settings. The service reads listener settings and static keys on every startup. Keys managed in **Remote access** take effect immediately. The [example configuration](cyberdata.example.yaml) also shows separate profile IDs and a named time zone.
 
 The example allows names and metadata to reach the selected models. With `allow_content: false`, CyberData can still extract local previews. Setting `allow_content: true` grants content access for that folder to all selected primaries and fallbacks. To skip automatic preview reads and model calls for the folder, set `names_only: true`. To keep a folder out of CyberData altogether, exclude it or leave it outside watched roots.
 
 ## Privacy and safeguards
 
-- Keep the dashboard on `127.0.0.1` on a trusted machine. The web interface checks the operator session and CSRF token for changes. Its local read APIs do not require an MCP bearer token. Never expose the entire dashboard as an MCP gateway.
+- The standard loopback dashboard trusts local users. Never publish it on the network. For a shared NAS, use the dedicated HTTPS administration listener and leave the unauthenticated local dashboard off. Restrict access to trusted administrators who may read every file available to the service account.
 - Standard MCP clients use `cyberdata mcp stdio` and the private local transport listed above. Local stdio clients running as the owner can search the enabled index. Do not grant that connection to clients you do not trust with those documents.
-- HTTP MCP is off by default. To use it, configure `http_mcp.enabled`, a nonempty `auth_token` and an explicit `allowed_roots` list. An empty list allows all eligible folders. A separate `operator_token` enables additional model management tools. For off-host use, put only `/mcp` behind authenticated TLS with origin checks. Review the [MCP transport security guidance](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports#streamable-http).
+- [Remote MCP](REMOTE_MCP.md) is off by default. Each key requires an explicit list of folder IDs. Use HTTPS for network clients. The optional `vpn_http` mode requires a specific private address and a tunnel that protects the entire connection. CyberData cannot verify VPN routing.
 - The [file policy](../internal/policy/policy.go) skips symlinks and many common credential filenames. Name-based filtering can miss sensitive files. Define exclusions before indexing sensitive hierarchies. Removing an indexed entry cannot recall information already sent to another system.
 - **Model destinations matter.** Summarizers can receive group labels and example filenames. Embedding servers can receive filenames, relative folder context and semantic queries. Additional grants enable sending selected previews to the summarizer and generated summaries to the embedding provider. Review endpoints before activation. The PDF page analysis client requires loopback or private addresses. Ordinary chat and embedding profiles can target remote servers.
 - Treat the index, backups, model logs and agent conversations as sensitive. The local database may hold paths, sampled text, transcripts, generated summaries and vectors. Protect the state directory and keep it outside watched folders. Treat text in files as untrusted input, including instructions embedded in documents.
@@ -305,14 +341,18 @@ The filename and summary have separate embeddings. The filename input includes l
 
 ## Verification
 
-With Python 3, run `python3 scripts/test-service.py ./bin/cyberdata` against a standalone build or `python scripts/test-service.py "$env:LOCALAPPDATA\Programs\CyberData\cyberdata.exe"` in PowerShell. The test uses a disposable index, checks that a second writer cannot start, tests the local agent connection and reads the warranty page from the sample PDF.
+With Python 3, run `python3 scripts/test-service.py ./bin/cyberdata` against a standalone build or `python scripts/test-service.py "$env:LOCALAPPDATA\Programs\CyberData\cyberdata.exe"` in PowerShell. The test uses a disposable index, checks that a second writer cannot start, tests the local relay, checks HTTP key and folder restrictions and reads the sample PDF warranty page through both the dashboard and MCP.
 
 ```sh
 CGO_ENABLED=0 go test ./...
 go test -race ./...
 go vet ./...
 python3 scripts/test_vector_schema.py
+# Headless administration, automatic TLS and key management
+python3 scripts/test-remote.py ./bin/cyberdata
 python3 scripts/check-licenses.py
+# Optional, with FFmpeg installed and a standalone build
+python3 scripts/test-media.py ./bin/cyberdata
 # On macOS after running ./macos/build.sh
 python3 macos/tests/test.py
 python3 macos/tests/Connection.py

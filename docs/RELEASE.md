@@ -1,5 +1,16 @@
 # CyberData release guide
 
+## 2.2.4 release notes
+
+- CyberData now skips large embedded metadata blocks to find JPEG dimensions. A separate [JPEG read limit](MEDIA.md#resource-limits-and-remote-agents) allows larger photos to reach the preview step. Vision models receive a JPEG preview of up to 1,024 pixels on the long edge.
+- Search [audio, video and photo metadata](MEDIA.md) locally. An optional FFmpeg decoder and an approved vision model can help identify ambiguous clips using up to three frames.
+- Search [SVG and SVGZ labels, Office templates, PowerPoint shows, OpenDocument drawings and XHTML](GUIDE.md#documents-and-diagrams). CyberData [skips temporary files](GUIDE.md#temporary-files) such as lock files and partial downloads.
+- Run [remote MCP](REMOTE_MCP.md) on a Linux or NAS host with per-client bearer keys and explicit folder access. Choose automatic HTTPS, custom certificates, HTTP on a private VPN address or loopback HTTP behind SSH or a local HTTPS proxy.
+- The new **Remote access** view issues scoped search keys, edits their folders and rotates or revokes credentials. Administrators can download the public CA, check its fingerprint and copy client settings. Restricted clients see only their permitted files, counts and indexing activity. New indexes validate exclusions before importing folder settings.
+- Use `cyberdata serve --headless HOST` for an authenticated HTTPS dashboard. Remote administration disables the ordinary loopback dashboard by default. Existing HTTP clients need the [new address and key settings](REMOTE_MCP.md#upgrading-and-troubleshooting). Local stdio settings stay the same. The index upgrades automatically and the next eligible scan retries previous JPEG read-limit failures.
+
+Before publishing, test the packaged binary with a separate local client and a direct HTTPS connection. Confirm that missing credentials fail, the dashboard is unreachable on the MCP port and an unshared file ID is denied.
+
 ## Linux and Windows standalone builds
 
 For a source installation, see the [README](../README.md#install). To prepare unsigned archives from the current checkout, run the following with Go and Python 3 at the repository root.
@@ -11,22 +22,22 @@ python3 scripts/check-licenses.py
 python3 scripts/build-standalone.py
 ```
 
-The script builds x86-64 (`amd64`) and ARM64 (`arm64`) executables with CGO disabled. It writes Linux tarballs, Windows ZIPs and `SHA256SUMS` under `dist/standalone/`. Each archive includes the license files, notices and sample PDF. Nothing is uploaded.
+The script builds x86-64 (`amd64`) and ARM64 (`arm64`) executables with CGO disabled. It writes Linux tarballs, Windows ZIPs and `SHA256SUMS` under `dist/standalone/`. Each archive includes the license files, notices, sample PDF, remote MCP and media guides, and an example configuration. Nothing is uploaded.
 
-The **Standalone service** workflow runs `scripts/build-standalone.py --test-native` on each Linux and Windows target. It extracts the new archive and tests the executable before saving the archive as a workflow artifact. When publishing those artifacts, collect all four from the same commit and generate `SHA256SUMS` over the exact files to be published.
+The **Standalone service** workflow runs `scripts/build-standalone.py --test-native` on each Linux and Windows target. It extracts the new archive and tests the executable with both `scripts/test-service.py` and `scripts/test-remote.py` before saving the archive as a workflow artifact. When publishing those artifacts, collect all four from the same commit and generate `SHA256SUMS` over the exact files to be published.
 
 Use a clean checkout of the intended revision for release builds. Before publishing, verify each checksum, extract the archive and run [the service test](GUIDE.md#verification) on the target OS using the extracted executable. From the extracted directory, start the dashboard with `./cyberdata serve` on Linux or `.\cyberdata.exe serve` in PowerShell. Keep the executable at a stable path for AI Connect.
 
-## CyberData 0.2.3 for macOS
+## CyberData 2.2.4 for macOS
 
-The [CyberData 0.2.3 release](https://github.com/RamboRogers/CyberData/releases/tag/v0.2.3) includes a menu bar app, local service, dashboard and PDF reader for Apple silicon Macs running macOS 13 or later. CyberData is licensed under the [Apache License, Version 2.0](../LICENSE). The optional CyberData Search skill has its own version, 1.0.0.
+The [CyberData 2.2.4 release](https://github.com/RamboRogers/CyberData/releases/tag/v2.2.4) includes a menu bar app, local service, dashboard and PDF reader for Apple silicon Macs running macOS 13 or later. CyberData is licensed under the [Apache License, Version 2.0](../LICENSE). The optional CyberData Search skill has its own version, 1.0.0.
 
 ### Install from a release
 
-Download the [signed and notarized DMG](https://github.com/RamboRogers/CyberData/releases/download/v0.2.3/CyberData-0.2.3-macOS-arm64.dmg) and its [SHA-256 checksum](https://github.com/RamboRogers/CyberData/releases/download/v0.2.3/CyberData-0.2.3-macOS-arm64.dmg.sha256) into the same directory. The separate `SHA256SUMS` file covers the Linux, Windows and source archives. Run the following in the download directory and check for `OK` before opening the DMG.
+Download the [signed and notarized DMG](https://github.com/RamboRogers/CyberData/releases/download/v2.2.4/CyberData-2.2.4-macOS-arm64.dmg) and its [SHA-256 checksum](https://github.com/RamboRogers/CyberData/releases/download/v2.2.4/CyberData-2.2.4-macOS-arm64.dmg.sha256) into the same directory. The separate `SHA256SUMS` file covers the Linux, Windows and source archives. Run the following in the download directory and check for `OK` before opening the DMG.
 
 ```sh
-shasum -a 256 -c CyberData-0.2.3-macOS-arm64.dmg.sha256
+shasum -a 256 -c CyberData-2.2.4-macOS-arm64.dmg.sha256
 ```
 
 Open the disk image, drag CyberData into Applications, eject the image and open the installed app. Choose **Start Local Service** if needed. See the [operating guide](GUIDE.md#start-cyberdata) for setup and the [upgrade instructions](GUIDE.md#upgrading-an-existing-installation) for an existing index.
@@ -74,6 +85,6 @@ The next command sends that signed DMG to Apple. It checks the staged tree and i
 ### Release checklist
 
 1. Check that the source archive and the app's `Contents/Resources/Legal` directory contain the same `LICENSE`, [NOTICE](../NOTICE), `THIRD_PARTY_NOTICES.md` and `licenses/`. Review the [PDFium and font notices](../THIRD_PARTY_NOTICES.md#release-verification) when dependencies change. Rebuild and sign again after changing any bundled file.
-2. Compare `git rev-parse 'v0.2.3^{tree}'` with `dist/CyberData-0.2.3-macOS-arm64.tree`. The source archive and DMG must come from the same tree. Test a clean installation, the sample PDF workflow and removal on a separate Mac or clean user account.
+2. Compare `git rev-parse 'v2.2.4^{tree}'` with `dist/CyberData-2.2.4-macOS-arm64.tree`. The source archive and DMG must come from the same tree. Test a clean installation, the sample PDF workflow and removal on a separate Mac or clean user account.
 3. Publish the final DMG and its `.dmg.sha256` alongside the source archive, Linux and Windows packages and `SHA256SUMS`. For an existing release, preserve its tag and previously published assets. Keep previews, intermediate files, signing material and Apple submission logs private.
 4. Download the published files without signing in. Verify the checksums and Gatekeeper assessment, then update the README and installation instructions with the verified download links.

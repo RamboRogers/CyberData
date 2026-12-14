@@ -11,6 +11,7 @@
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/app.css">
   <link rel="stylesheet" href="/pdf.css">
+  <link rel="stylesheet" href="/access.css">
 </head>
 <body>
   <div class="app-shell">
@@ -43,6 +44,10 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 12h6"/><path d="M7 8a4 4 0 0 0 0 8h2"/><path d="M17 8a4 4 0 0 1 0 8h-2"/></svg>
           <span>AI Connect</span>
         </button>
+        <button class="nav-item" data-view="access">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="14" r="5"/><path d="m11.5 10.5 8-8 2 2-2 2 1.5 1.5-3 3-1.5-1.5-2.5 2.5M6.5 15.5h.01"/></svg>
+          <span>Remote access</span>
+        </button>
         <button class="nav-item" data-view="system">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="1.5"/><rect x="3" y="14" width="18" height="6" rx="1.5"/><circle cx="7" cy="7" r="1" fill="currentColor"/><circle cx="7" cy="17" r="1" fill="currentColor"/></svg>
           <span>Models &amp; System</span>
@@ -61,6 +66,10 @@
     </aside>
 
     <main class="workspace">
+      <div id="admin-strip" class="hidden">
+        <span>Administrator <code id="admin-host"></code></span>
+        <button type="button" class="text-btn" id="sign-out">Sign out</button>
+      </div>
       <div id="offline-banner" class="banner banner-warn hidden" role="alert">Connection lost. Showing the last update. <button class="text-btn" id="btn-reconnect">Reconnect</button></div>
       <div id="paused-banner" class="notice hidden" role="status">
         <span id="paused-message"></span><button type="button" class="btn btn-secondary btn-sm" id="btn-resume">Resume indexing</button>
@@ -318,9 +327,13 @@
                 <div class="connect-meta">
                   <div><span class="meta-label">Executable</span><code class="mono" id="connect-binary-path">—</code></div>
                   <div><span class="meta-label">Local relay</span><code class="mono" id="connect-socket-path">—</code></div>
-                  <div><span class="meta-label">HTTP /mcp</span><code class="mono" id="connect-http-status">—</code></div>
                 </div>
               </details>
+            </section>
+            <section class="panel">
+              <div class="panel-head"><h2>Agents on another machine</h2></div>
+              <p class="panel-note">Open Remote access to review endpoints, issue folder-scoped keys and copy a client configuration.</p>
+              <button type="button" class="text-btn" data-go="access">Manage remote access</button>
             </section>
           </div>
           <div>
@@ -359,6 +372,80 @@
               </div>
             </section>
           </div>
+        </div>
+      </section>
+
+      <section class="view" id="view-access" aria-label="Remote access">
+        <header class="view-header">
+          <div>
+            <h1>Remote access</h1>
+            <p class="view-subtitle">Connect agents to this server and control which folders each one can read.</p>
+          </div>
+          <button type="button" class="btn btn-secondary" id="access-setup">Server setup</button>
+        </header>
+        <div id="access-error" class="banner banner-warn hidden" role="alert"></div>
+        <div id="access-content" class="hidden">
+          <div class="access-listeners">
+            <section class="panel">
+              <div class="panel-head"><h2>MCP endpoint</h2><span class="badge" id="access-mcp-mode"></span></div>
+              <div class="access-url">
+                <code id="access-mcp-url"></code>
+                <button type="button" class="text-btn" id="access-copy-url">Copy URL</button>
+              </div>
+              <p id="access-mcp-note" class="panel-note"></p>
+            </section>
+            <section class="panel">
+              <div class="panel-head"><h2>Administration</h2><span class="badge" id="access-admin-mode"></span></div>
+              <div class="access-url"><code id="access-admin-url"></code></div>
+              <p class="panel-note" id="access-admin-note"></p>
+            </section>
+          </div>
+          <div class="access-trust panel" id="access-ca">
+            <div>
+              <h2>Server trust</h2>
+              <p class="panel-note">Check the CA fingerprint against the server log before trusting this certificate.</p>
+              <details>
+                <summary>SHA-256 fingerprint</summary>
+                <code id="access-fingerprint"></code>
+              </details>
+            </div>
+            <a class="btn btn-secondary btn-sm" href="/api/access/ca.pem" download="CyberData-CA.pem">Download CA</a>
+          </div>
+          <section class="panel" id="access-keys">
+            <div class="panel-head">
+              <h2>Agent API keys <span id="access-count" class="nav-count"></span></h2>
+              <div class="header-actions">
+                <button type="button" class="text-btn" id="access-refresh">Refresh</button>
+                <button type="button" class="btn btn-primary btn-sm" id="access-create">New key</button>
+              </div>
+            </div>
+            <p class="panel-note" id="access-key-note"></p>
+            <div id="access-key-list"></div>
+            <details id="folder-ids" class="manual-setup">
+              <summary>Folder IDs for YAML</summary>
+              <div id="folder-ids-list" class="connect-meta"></div>
+            </details>
+            <button type="button" class="text-btn hidden" data-go="folders" id="access-add-folder">Go to Folders</button>
+          </section>
+          <section class="panel" id="access-client">
+            <div class="panel-head">
+              <h2>Connect a client</h2>
+              <label class="access-client-choice">
+                <select class="select-input" id="access-format" aria-label="Client configuration">
+                  <option value="hermes">Hermes Agent</option>
+                  <option value="codex">Codex</option>
+                  <option value="other">Other MCP clients</option>
+                </select>
+              </label>
+            </div>
+            <p id="access-instructions" class="panel-note"></p>
+            <div class="code-box">
+              <div class="code-head"><span class="mono" id="access-file"></span><button type="button" id="access-copy-client" class="btn btn-secondary btn-sm">Copy setup</button></div>
+              <pre><code id="access-snippet"></code></pre>
+            </div>
+            <p class="panel-note access-test" id="access-test"></p>
+            <a class="text-btn" href="/api/agents/cyberdata-search.zip" download>Download CyberData Search skill</a>
+          </section>
         </div>
       </section>
 
@@ -737,6 +824,68 @@
         <button type="button" class="btn btn-secondary" data-close-modal="modal-model-action" autofocus>Cancel</button>
         <button type="submit" class="btn" id="model-action-confirm"></button>
       </footer>
+    </form>
+  </dialog>
+
+  <dialog class="modal" id="access-editor" aria-labelledby="access-action-title">
+    <form class="modal-card" id="access-edit-form" autocomplete="off">
+      <header class="modal-head"><h2 id="access-action-title"></h2></header>
+      <div class="modal-body">
+        <label class="field-block" id="access-name-field">
+          <span>Key name</span>
+          <input class="text-input" type="text" maxlength="64" id="access-name" required placeholder="e.g. Office laptop">
+        </label>
+        <p id="access-impact" class="panel-note"></p>
+        <fieldset id="access-folders">
+          <legend>Folders this key can read</legend>
+          <div id="access-options"></div>
+        </fieldset>
+        <div class="banner banner-warn hidden" role="alert" id="access-editor-error"></div>
+      </div>
+      <footer class="modal-foot">
+        <button type="button" class="btn btn-secondary" id="access-cancel" autofocus>Cancel</button>
+        <button type="submit" class="btn btn-primary" id="access-confirm"></button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog class="modal" id="access-issued" aria-labelledby="access-issued-title">
+    <div class="modal-card">
+      <header class="modal-head"><h2 id="access-issued-title">Save your API key</h2></header>
+      <div class="modal-body">
+        <p id="access-issued-note" class="panel-note"></p>
+        <div class="code-box">
+          <div class="code-head"><span>Bearer key</span><button class="btn btn-secondary btn-sm" id="access-copy-key" type="button">Copy key</button></div>
+          <pre><code id="access-secret"></code></pre>
+        </div>
+        <p class="panel-note">Store this key securely on the client as <code>CYBERDATA_MCP_KEY</code>. Anyone holding it can read the selected files.</p>
+      </div>
+      <footer class="modal-foot"><button class="btn btn-primary" type="button" data-close-modal="access-issued">Done</button></footer>
+    </div>
+  </dialog>
+
+  <dialog class="modal" id="access-guide" aria-labelledby="access-guide-title">
+    <form class="modal-card" id="access-guide-form">
+      <header class="modal-head"><h2 id="access-guide-title">Server setup</h2></header>
+      <div class="modal-body">
+        <p class="panel-note">Choose a connection for agents. This builds an example for <code>cyberdata.yaml</code>. Merge it on the server and restart to change listeners.</p>
+        <label class="field-block"><span>MCP connection</span>
+          <select id="guide-mode" class="select-input">
+            <option value="auto">Automatic HTTPS</option>
+            <option value="custom">HTTPS with your certificate</option>
+            <option value="vpn_http">HTTP over an encrypted VPN</option>
+            <option value="loopback">Loopback HTTP for SSH or a proxy</option>
+          </select>
+        </label>
+        <label class="field-block"><span>Server IP address</span><input type="text" id="guide-host" class="text-input mono" autocomplete="off" placeholder="192.168.1.20"></label>
+        <p class="panel-note" id="guide-hint"></p>
+        <div class="code-box">
+          <div class="code-head"><span class="mono">cyberdata.yaml</span><button type="button" id="guide-copy" class="btn btn-secondary btn-sm">Copy example</button></div>
+          <pre><code id="guide-code"></code></pre>
+        </div>
+        <p class="panel-note">Set <code>CYBERDATA_ADMIN_KEY</code> to a separate secret from <code>cyberdata keygen</code>. Preserve any existing YAML keys, scopes and other settings. Administration always uses HTTPS.</p>
+      </div>
+      <footer class="modal-foot"><button type="button" class="btn btn-secondary" data-close-modal="access-guide">Close</button></footer>
     </form>
   </dialog>
 

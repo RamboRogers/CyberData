@@ -9,7 +9,7 @@ import (
 	"database/sql/driver"
 	"errors"
 
-	"github.com/RamboRogers/cyberdata/internal/policy"
+	"github.com/RamboRogers/cyberdata/v2/internal/policy"
 	"modernc.org/sqlite"
 )
 

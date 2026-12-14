@@ -17,12 +17,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/RamboRogers/cyberdata/internal/config"
-	"github.com/RamboRogers/cyberdata/internal/extract"
-	"github.com/RamboRogers/cyberdata/internal/indexer"
-	"github.com/RamboRogers/cyberdata/internal/models"
-	"github.com/RamboRogers/cyberdata/internal/policy"
-	"github.com/RamboRogers/cyberdata/internal/store"
+	"github.com/RamboRogers/cyberdata/v2/internal/config"
+	"github.com/RamboRogers/cyberdata/v2/internal/extract"
+	"github.com/RamboRogers/cyberdata/v2/internal/indexer"
+	"github.com/RamboRogers/cyberdata/v2/internal/models"
+	"github.com/RamboRogers/cyberdata/v2/internal/policy"
+	"github.com/RamboRogers/cyberdata/v2/internal/store"
 )
 
 type Service struct {
@@ -63,8 +63,21 @@ func (s *Service) BootstrapFromConfig(ctx context.Context) error {
 		return nil
 	}
 
-	// Validate both roles before the first write advances config_revision.
+	// Validate the access policy and models before the first write advances config_revision.
 	// A typo in the bootstrap file can then be corrected and retried.
+	for i, root := range s.Config.Roots {
+		seen := make(map[string]bool)
+		for j, path := range root.ExcludeSubfolders {
+			rel := filepath.ToSlash(path)
+			if err := policy.ValidateRelativeSubfolder(rel); err != nil {
+				return fmt.Errorf("roots[%d].exclude_subfolders[%d]: %w", i, j, err)
+			}
+			if seen[rel] {
+				return fmt.Errorf("roots[%d].exclude_subfolders[%d]: duplicate exclusion", i, j)
+			}
+			seen[rel] = true
+		}
+	}
 	initial, err := bootstrapModels(s.Config.Models)
 	if err != nil {
 		return err
@@ -90,12 +103,12 @@ func (s *Service) BootstrapFromConfig(ctx context.Context) error {
 		if rc.Path == "" {
 			continue
 		}
-		r, err := s.Store.AddRoot(ctx, rc.ID, rc.Path, rc.Label, "", "bootstrap")
+		r, err := s.Store.AddRoot(ctx, rc.ID, rc.Path, rc.Label, "", "bootstrap", rc.ExcludeSubfolders...)
 		if err != nil {
+			if len(rc.ExcludeSubfolders) != 0 {
+				return fmt.Errorf("initialize folder %q with exclusions: %w", rc.ID, err)
+			}
 			continue
-		}
-		for _, ex := range rc.ExcludeSubfolders {
-			_, _ = s.Store.AddExclusion(ctx, r.RootID, ex, "bootstrap")
 		}
 		if rc.NamesOnly {
 			_ = s.Store.SetCurationOverride(ctx, r.RootID, "", true, "bootstrap")
@@ -272,7 +285,7 @@ func (s *Service) SearchFiles(ctx context.Context, req SearchRequest) (*SearchRe
 				continue
 			}
 			det, err := s.Store.GetFileDetail(ctx, f.FileID, genIDPtr)
-			if err != nil {
+			if err != nil || len(req.AllowedRoots) > 0 && !s.Store.FileVisible(ctx, &det.File, req.AllowedRoots) {
 				continue
 			}
 			card := buildSearchCard(det, offset+i+1, []string{"recent"}, nil, "")
@@ -373,7 +386,7 @@ func (s *Service) SearchFiles(ctx context.Context, req SearchRequest) (*SearchRe
 	cards := make([]SearchCard, 0, end-offset)
 	for idx, m := range ranked[offset:end] {
 		det, err := s.Store.GetFileDetail(ctx, m.fileID, genIDPtr)
-		if err != nil {
+		if err != nil || len(req.AllowedRoots) > 0 && !s.Store.FileVisible(ctx, &det.File, req.AllowedRoots) {
 			continue
 		}
 		excerpt := ""
@@ -467,7 +480,32 @@ func formatCoverageLabel(sa *store.SampleRecord) string {
 			return "ZIP directory · names only"
 		case "7z_header":
 			return "7z header only"
-		case "mp4_metadata", "swf_header", "sqlite_header":
+		case "svg_metadata":
+			return "SVG metadata only"
+		case "image_metadata":
+			return "Image metadata"
+		case "raw_metadata":
+			return "RAW photo metadata"
+		case "audio_metadata":
+			return "Audio metadata"
+		case "mp4_metadata", "matroska_metadata", "avi_metadata", "asf_metadata", "mpegts_metadata", "mpegps_metadata", "flv_metadata", "ogg_metadata":
+			return "Media metadata"
+		case "nfo_metadata":
+			return "Media NFO metadata"
+		case "xmp_metadata":
+			return "XMP sidecar metadata"
+		case "video_frames":
+			var frames int
+			for _, r := range sa.Ranges {
+				if r.Kind == "frame" {
+					frames++
+				}
+			}
+			if frames == 1 {
+				return "1 video frame"
+			}
+			return fmt.Sprintf("%d video frames", frames)
+		case "swf_header", "sqlite_header":
 			return "Header metadata only"
 		case "iwork_metadata":
 			return "Package metadata only"
@@ -551,7 +589,7 @@ func (s *Service) InspectFile(ctx context.Context, fileID string, allowedRoots [
 	return &InspectResponse{
 		VisionProfileID:    visionID,
 		NamesOnly:          pipe == "",
-		CanSummarize:       strings.HasPrefix(pipe, "label_selected:"),
+		CanSummarize:       strings.HasPrefix(pipe, "label_selected:") && (det.Sample == nil || det.Sample.Method != "svg_metadata"),
 		File:               det.File,
 		Sample:             det.Sample,
 		Summary:            det.Summary,
@@ -678,6 +716,11 @@ func (s *Service) previewPipeline(ctx context.Context, f *store.FileRecord) (str
 	if err != nil {
 		return "", 0, err
 	}
+	if f.FileFamily == "audio" || f.MimeType == "image/jxl" ||
+		(f.FileFamily == "video" && (visionID == 0 || s.Config.Sampling.FFmpegPath == "")) ||
+		(f.FileFamily == "image" && policy.ReaderExtension(f.Extension) != "svg" && (visionID == 0 || extract.RequiresFFmpeg(f.MimeType) && s.Config.Sampling.FFmpegPath == "")) {
+		return "extract_titles:manual", 0, nil
+	}
 	if primaryID != 0 {
 		return fmt.Sprintf("label_selected:p%d:manual", primaryID), visionID, nil
 	}
@@ -700,27 +743,7 @@ func (s *Service) RevealInFinder(ctx context.Context, fileID string) error {
 }
 
 func (s *Service) authorizeFileAccess(ctx context.Context, f *store.FileRecord, allowedRoots []string) error {
-	if len(allowedRoots) > 0 {
-		ok := false
-		for _, r := range allowedRoots {
-			if r == f.RootID {
-				ok = true
-				break
-			}
-		}
-		if !ok {
-			return store.ErrNotFound
-		}
-	}
-	root, err := s.Store.GetRoot(ctx, f.RootID)
-	if err != nil || !root.Enabled || root.RemovalPending || root.Health == "offline" {
-		return store.ErrNotFound
-	}
-	if f.SizeBytes <= 0 || f.AccessState != "available" || f.IndexState == "excluded" {
-		return store.ErrNotFound
-	}
-	exs, err := s.Store.ExclusionPaths(ctx, f.RootID)
-	if err != nil || policy.IsExcluded(f.RelativePath, exs) {
+	if !s.Store.FileVisible(ctx, f, allowedRoots) {
 		return store.ErrNotFound
 	}
 	return nil
@@ -731,30 +754,30 @@ func (s *Service) authorizeFileAccess(ctx context.Context, f *store.FileRecord, 
 type IndexStatus struct {
 	PDFReaderAvailable bool                       `json:"pdf_reader_available"`
 	Status             string                     `json:"status"` // "ready" | "indexing" | "degraded" | "paused"
-	ConfigRevision     int64                      `json:"config_revision"`
+	ConfigRevision     int64                      `json:"config_revision,omitzero"`
 	IndexingPaused     bool                       `json:"indexing_paused"`
 	ActiveScans        int                        `json:"active_scans"`
 	NextScanAt         *int64                     `json:"next_scan_at,omitempty"`
 	ResumeAt           *int64                     `json:"resume_at,omitempty"`
-	Platform           string                     `json:"platform"`
-	ScanDailyAt        string                     `json:"scan_daily_at"`
-	ScanTimezone       string                     `json:"scan_timezone"`
-	DBSizeBytes        int64                      `json:"db_size_bytes"`
+	Platform           string                     `json:"platform,omitzero"`
+	ScanDailyAt        string                     `json:"scan_daily_at,omitzero"`
+	ScanTimezone       string                     `json:"scan_timezone,omitzero"`
+	DBSizeBytes        int64                      `json:"db_size_bytes,omitzero"`
 	ServingGeneration  *store.EmbeddingGeneration `json:"serving_generation,omitempty"`
 	ActiveSummarizer   *store.ModelProfile        `json:"active_summarizer,omitempty"`
 	ActiveEmbeddings   *store.ModelProfile        `json:"active_embeddings,omitempty"`
-	ReadyEmbeddings    []int64                    `json:"ready_embeddings"`
-	ModelRoutes        []store.ModelProfile       `json:"model_routes"`
-	ModelHealth        []models.HealthSnapshot    `json:"model_health"`
+	ReadyEmbeddings    []int64                    `json:"ready_embeddings,omitzero"`
+	ModelRoutes        []store.ModelProfile       `json:"model_routes,omitzero"`
+	ModelHealth        []models.HealthSnapshot    `json:"model_health,omitzero"`
 	Queue              store.QueueStats           `json:"queue"`
 	Roots              []store.RootStats          `json:"roots"`
 	TotalFiles         int                        `json:"total_files"`
 	TotalFilenameVecs  int                        `json:"total_filename_vectors"`
 	TotalSummaryVecs   int                        `json:"total_summary_vectors"`
 	TotalSummaries     int                        `json:"total_summaries"`
-	BinaryPath         string                     `json:"binary_path"`
-	SocketPath         string                     `json:"socket_path"`
-	ListenAddr         string                     `json:"listen_addr"`
+	BinaryPath         string                     `json:"binary_path,omitzero"`
+	SocketPath         string                     `json:"socket_path,omitzero"`
+	ListenAddr         string                     `json:"listen_addr,omitzero"`
 	HTTPMCPEnabled     bool                       `json:"http_mcp_enabled"`
 	DegradedReasons    []string                   `json:"degraded_reasons,omitempty"`
 }
@@ -791,14 +814,73 @@ func (s *Service) GetIndexStatus(ctx context.Context, allowedRoots []string) (*I
 		return nil, err
 	}
 	s.monitoring(rootStats, settings.IndexingPaused)
-	qs, err := s.Store.GetQueueStats(ctx)
+	qs, err := s.Store.GetQueueStats(ctx, allowedRoots...)
 	if err != nil {
 		return nil, err
 	}
 
+	// Begin with the data a scoped search client may see. Daemon configuration,
+	// model destinations and host-wide activity belong to local callers only.
+	status := &IndexStatus{
+		PDFReaderAvailable: extract.PDFReaderAvailable(),
+		IndexingPaused:     settings.IndexingPaused,
+		ResumeAt:           settings.ResumeAt,
+		Queue:              qs,
+		Roots:              rootStats,
+		HTTPMCPEnabled:     s.Config.HTTPMCP.Enabled,
+	}
+	if len(allowedRoots) == 0 {
+		if err := s.addLocalStatus(ctx, status, settings, servingGen); err != nil {
+			return nil, err
+		}
+	}
+	degraded := status.DegradedReasons
+	for _, r := range rootStats {
+		if r.NextScanAt != nil && (status.NextScanAt == nil || *r.NextScanAt < *status.NextScanAt) {
+			status.NextScanAt = r.NextScanAt
+		}
+		if len(allowedRoots) > 0 && r.Watch.Checking {
+			status.ActiveScans++
+		}
+		status.TotalFiles += r.TotalFiles
+		status.TotalFilenameVecs += r.FilenameVectors
+		status.TotalSummaryVecs += r.SummaryVectors
+		status.TotalSummaries += r.SummariesCount
+		switch r.Health {
+		case "unknown":
+			degraded = append(degraded, fmt.Sprintf("Waiting for access to %q — check folder permissions", r.Label))
+		case "offline":
+			degraded = append(degraded, fmt.Sprintf("Folder %q is unavailable — check access and rescan", r.Label))
+		case "degraded":
+			degraded = append(degraded, fmt.Sprintf("Incomplete scan of %q — existing files retained", r.Label))
+		}
+	}
+	if qs.Dead > 0 && qs.Queued+qs.Leased == 0 {
+		if qs.Dead == 1 {
+			degraded = append(degraded, "One job failed. Review it in Activity.")
+		} else {
+			degraded = append(degraded, fmt.Sprintf("%d indexing jobs failed. Review them in Activity.", qs.Dead))
+		}
+	}
+
+	status.DegradedReasons = degraded
+	switch {
+	case settings.IndexingPaused:
+		status.Status = "paused"
+	case len(degraded) > 0:
+		status.Status = "degraded"
+	case status.ActiveScans > 0 || qs.Queued > 0 || qs.Leased > 0:
+		status.Status = "indexing"
+	default:
+		status.Status = "ready"
+	}
+	return status, nil
+}
+
+func (s *Service) addLocalStatus(ctx context.Context, status *IndexStatus, settings store.Settings, servingGen *store.EmbeddingGeneration) error {
 	routes, err := s.Store.ModelChain(ctx, "")
 	if err != nil {
-		return nil, err
+		return err
 	}
 	var sumProf, embProf *store.ModelProfile
 	counts := map[string]int{}
@@ -829,77 +911,27 @@ func (s *Service) GetIndexStatus(ctx context.Context, allowedRoots []string) (*I
 		}
 	}
 
-	totFiles, totFnVec, totSumVec, totSums := 0, 0, 0, 0
-	var nextScan *int64
-	for _, r := range rootStats {
-		if r.NextScanAt != nil && (nextScan == nil || *r.NextScanAt < *nextScan) {
-			nextScan = r.NextScanAt
-		}
-		totFiles += r.TotalFiles
-		totFnVec += r.FilenameVectors
-		totSumVec += r.SummaryVectors
-		totSums += r.SummariesCount
-		switch r.Health {
-		case "unknown":
-			degraded = append(degraded, fmt.Sprintf("Waiting for access to %q — check folder permissions", r.Label))
-		case "offline":
-			degraded = append(degraded, fmt.Sprintf("Folder %q is unavailable — check access and rescan", r.Label))
-		case "degraded":
-			degraded = append(degraded, fmt.Sprintf("Incomplete scan of %q — existing files retained", r.Label))
-		}
-	}
-	if qs.Dead > 0 && qs.Queued+qs.Leased == 0 {
-		if qs.Dead == 1 {
-			degraded = append(degraded, "One job failed. Review it in Activity.")
-		} else {
-			degraded = append(degraded, fmt.Sprintf("%d indexing jobs failed. Review them in Activity.", qs.Dead))
-		}
-	}
-
-	activeScans := s.Engine.ActiveScans()
-	overall := "ready"
-	if settings.IndexingPaused {
-		overall = "paused"
-	} else if len(degraded) > 0 {
-		overall = "degraded"
-	} else if activeScans > 0 || qs.Queued > 0 || qs.Leased > 0 {
-		overall = "indexing"
-	}
-
 	ready, err := s.Store.ReadyEmbeddings(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return &IndexStatus{
-		ReadyEmbeddings:    ready,
-		PDFReaderAvailable: extract.PDFReaderAvailable(),
-		Status:             overall,
-		Platform:           runtime.GOOS,
-		ActiveScans:        activeScans,
-		NextScanAt:         nextScan,
-		ResumeAt:           settings.ResumeAt,
-		ConfigRevision:     settings.ConfigRevision,
-		IndexingPaused:     settings.IndexingPaused,
-		ScanDailyAt:        settings.ScanDailyAt,
-		ScanTimezone:       settings.ScanTimezone,
-		DBSizeBytes:        s.Store.DBSizeBytes(),
-		ServingGeneration:  servingGen,
-		ActiveSummarizer:   sumProf,
-		ActiveEmbeddings:   embProf,
-		ModelHealth:        s.Models.AllHealth(),
-		ModelRoutes:        routes,
-		Queue:              qs,
-		Roots:              rootStats,
-		TotalFiles:         totFiles,
-		TotalFilenameVecs:  totFnVec,
-		TotalSummaryVecs:   totSumVec,
-		TotalSummaries:     totSums,
-		BinaryPath:         s.BinaryPath,
-		SocketPath:         s.Config.SocketPath,
-		ListenAddr:         s.Config.Listen,
-		HTTPMCPEnabled:     s.Config.HTTPMCP.Enabled,
-		DegradedReasons:    degraded,
-	}, nil
+	status.ReadyEmbeddings = ready
+	status.Platform = runtime.GOOS
+	status.ActiveScans = s.Engine.ActiveScans()
+	status.ConfigRevision = settings.ConfigRevision
+	status.ScanDailyAt = settings.ScanDailyAt
+	status.ScanTimezone = settings.ScanTimezone
+	status.DBSizeBytes = s.Store.DBSizeBytes()
+	status.ServingGeneration = servingGen
+	status.ActiveSummarizer = sumProf
+	status.ActiveEmbeddings = embProf
+	status.ModelHealth = s.Models.AllHealth()
+	status.ModelRoutes = routes
+	status.BinaryPath = s.BinaryPath
+	status.SocketPath = s.Config.SocketPath
+	status.ListenAddr = s.Config.Listen
+	status.DegradedReasons = degraded
+	return nil
 }
 
 type FolderDetail struct {

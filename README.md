@@ -8,11 +8,11 @@ In the roof warranty demo, CyberData indexes the first three pages. **The phone 
 
 Give Hermes Agent, Codex, Claude Code or Claude Desktop read-only search over the private files you choose. CyberData builds one local index on macOS, Linux or Windows. You can run search, embeddings and summaries on your own machine.
 
-**[Download CyberData 0.2.3 for Mac](https://github.com/RamboRogers/CyberData/releases/download/v0.2.3/CyberData-0.2.3-macOS-arm64.dmg)** · Signed and notarized · Apple silicon · macOS 13 or later · [DMG checksum](https://github.com/RamboRogers/CyberData/releases/download/v0.2.3/CyberData-0.2.3-macOS-arm64.dmg.sha256)
+**[Download CyberData 2.2.4 for Mac](https://github.com/RamboRogers/CyberData/releases/download/v2.2.4/CyberData-2.2.4-macOS-arm64.dmg)** · Signed and notarized · Apple silicon · macOS 13 or later · [DMG checksum](https://github.com/RamboRogers/CyberData/releases/download/v2.2.4/CyberData-2.2.4-macOS-arm64.dmg.sha256)
 
-**CyberData 0.2.3 for Linux and Windows** · [Linux x64](https://github.com/RamboRogers/CyberData/releases/download/v0.2.3/CyberData-linux-amd64.tar.gz) · [Linux ARM64](https://github.com/RamboRogers/CyberData/releases/download/v0.2.3/CyberData-linux-arm64.tar.gz) · [Windows x64](https://github.com/RamboRogers/CyberData/releases/download/v0.2.3/CyberData-windows-amd64.zip) · [Windows ARM64](https://github.com/RamboRogers/CyberData/releases/download/v0.2.3/CyberData-windows-arm64.zip) · [Archive checksums](https://github.com/RamboRogers/CyberData/releases/download/v0.2.3/SHA256SUMS)
+**CyberData 2.2.4 for Linux and Windows** · [Linux x64](https://github.com/RamboRogers/CyberData/releases/download/v2.2.4/CyberData-linux-amd64.tar.gz) · [Linux ARM64](https://github.com/RamboRogers/CyberData/releases/download/v2.2.4/CyberData-linux-arm64.tar.gz) · [Windows x64](https://github.com/RamboRogers/CyberData/releases/download/v2.2.4/CyberData-windows-amd64.zip) · [Windows ARM64](https://github.com/RamboRogers/CyberData/releases/download/v2.2.4/CyberData-windows-arm64.zip) · [Archive checksums](https://github.com/RamboRogers/CyberData/releases/download/v2.2.4/SHA256SUMS)
 
-[Omarchy one-liner](#omarchy) · [Linux](#linux) · [Windows](#windows) · [macOS](#macos) · [Build from source](#install) · [Release notes](https://github.com/RamboRogers/CyberData/releases/tag/v0.2.3) · [Source archive](https://github.com/RamboRogers/CyberData/releases/download/v0.2.3/CyberData-0.2.3-source.tar.gz)
+[Omarchy one-liner](#omarchy) · [Linux](#linux) · [Remote MCP on a NAS](#remote-mcp-on-a-nas) · [Windows](#windows) · [macOS](#macos) · [Build from source](#install) · [Release notes](https://github.com/RamboRogers/CyberData/releases/tag/v2.2.4) · [Source archive](https://github.com/RamboRogers/CyberData/releases/download/v2.2.4/CyberData-2.2.4-source.tar.gz)
 
 Built by **Matthew Rogers** · [@matthewrogers on X](https://x.com/matthewrogers) · [RamboRogers on GitHub](https://github.com/RamboRogers)
 
@@ -40,28 +40,28 @@ The useful detail is on the **first page CyberData didn’t preview**. The index
 
 ## Install
 
-The Linux and Windows archives include the standalone service, browser dashboard, PDF reader, local MCP relay and sample invoice. They are unsigned. Verify your download against [SHA256SUMS](https://github.com/RamboRogers/CyberData/releases/download/v0.2.3/SHA256SUMS) before extracting it.
+The Linux and Windows archives include the standalone service, browser dashboard, PDF reader, local MCP relay and sample invoice. They are unsigned. Verify your download against [SHA256SUMS](https://github.com/RamboRogers/CyberData/releases/download/v2.2.4/SHA256SUMS) before extracting it.
 
 If you run the standalone service, start it as your regular user. Open [CyberData](http://127.0.0.1:8766/#folders) and leave the terminal open. **Ctrl+C** stops the service and keeps your index.
 
 ### Omarchy
 
-This one line uses [Omarchy’s package manager](https://learn.omacom.io/2/the-omarchy-manual/66/other-packages) to install Go, builds CyberData 0.2.3 into `~/.local/bin` and starts it.
+This one line uses [Omarchy’s package manager](https://learn.omacom.io/2/the-omarchy-manual/66/other-packages) to install Go, builds CyberData 2.2.4 into `~/.local/bin` and starts it.
 
 ```sh
-omarchy pkg add go && CGO_ENABLED=0 GOBIN="$HOME/.local/bin" go install -trimpath github.com/RamboRogers/cyberdata/cmd/cyberdata@v0.2.3 && "$HOME/.local/bin/cyberdata" serve
+omarchy pkg add go && CGO_ENABLED=0 GOBIN="$HOME/.local/bin" go install -trimpath github.com/RamboRogers/cyberdata/v2/cmd/cyberdata@v2.2.4 && "$HOME/.local/bin/cyberdata" serve
 ```
 
 To start it again, run `~/.local/bin/cyberdata serve`.
 
 ### Linux
 
-Download the [x64](https://github.com/RamboRogers/CyberData/releases/download/v0.2.3/CyberData-linux-amd64.tar.gz) or [ARM64](https://github.com/RamboRogers/CyberData/releases/download/v0.2.3/CyberData-linux-arm64.tar.gz) tarball. Extract it to a permanent location, open a terminal in the extracted folder and run `./cyberdata serve`.
+Download the [x64](https://github.com/RamboRogers/CyberData/releases/download/v2.2.4/CyberData-linux-amd64.tar.gz) or [ARM64](https://github.com/RamboRogers/CyberData/releases/download/v2.2.4/CyberData-linux-arm64.tar.gz) tarball. Extract it to a permanent location, open a terminal in the extracted folder and run `./cyberdata serve`.
 
 To build from source, install [Go 1.27.5 or newer](https://go.dev/doc/install) and run these commands.
 
 ```sh
-CGO_ENABLED=0 GOBIN="$HOME/.local/bin" go install -trimpath github.com/RamboRogers/cyberdata/cmd/cyberdata@v0.2.3
+CGO_ENABLED=0 GOBIN="$HOME/.local/bin" go install -trimpath github.com/RamboRogers/cyberdata/v2/cmd/cyberdata@v2.2.4
 "$HOME/.local/bin/cyberdata" serve
 ```
 
@@ -69,9 +69,9 @@ For a local checkout, run `CGO_ENABLED=0 GOBIN="$HOME/.local/bin" go install -tr
 
 ### Windows
 
-Download the [x64](https://github.com/RamboRogers/CyberData/releases/download/v0.2.3/CyberData-windows-amd64.zip) or [ARM64](https://github.com/RamboRogers/CyberData/releases/download/v0.2.3/CyberData-windows-arm64.zip) ZIP. Extract it to a permanent location, open PowerShell in the folder containing `cyberdata.exe` and run `.\cyberdata.exe serve`.
+Download the [x64](https://github.com/RamboRogers/CyberData/releases/download/v2.2.4/CyberData-windows-amd64.zip) or [ARM64](https://github.com/RamboRogers/CyberData/releases/download/v2.2.4/CyberData-windows-arm64.zip) ZIP. Extract it to a permanent location, open PowerShell in the folder containing `cyberdata.exe` and run `.\cyberdata.exe serve`.
 
-To build from source, install [Go 1.27.5 or newer](https://go.dev/doc/install) for Windows. [Download the source ZIP](https://github.com/RamboRogers/CyberData/archive/refs/tags/v0.2.3.zip), extract it and open PowerShell in the folder containing `go.mod`.
+To build from source, install [Go 1.27.5 or newer](https://go.dev/doc/install) for Windows. [Download the source ZIP](https://github.com/RamboRogers/CyberData/archive/refs/tags/v2.2.4.zip), extract it and open PowerShell in the folder containing `go.mod`.
 
 ```powershell
 $env:CGO_ENABLED = '0'
@@ -83,7 +83,7 @@ To restart the source build, run `& "$env:LOCALAPPDATA\Programs\CyberData\cyberd
 
 ### macOS
 
-On an Apple silicon Mac running macOS 13 or later, download the [signed and notarized DMG](https://github.com/RamboRogers/CyberData/releases/download/v0.2.3/CyberData-0.2.3-macOS-arm64.dmg) and [verify its separate checksum](docs/RELEASE.md#install-from-a-release). Open the DMG, drag CyberData into Applications and launch it. Choose **Start Local Service** from the menu bar if needed.
+On an Apple silicon Mac running macOS 13 or later, download the [signed and notarized DMG](https://github.com/RamboRogers/CyberData/releases/download/v2.2.4/CyberData-2.2.4-macOS-arm64.dmg) and [verify its separate checksum](docs/RELEASE.md#install-from-a-release). Open the DMG, drag CyberData into Applications and launch it. Choose **Start Local Service** from the menu bar if needed.
 
 To run the standalone service from source, use [Go 1.27.5 or newer](go.mod) from the repository root.
 
@@ -96,7 +96,7 @@ To build the menu bar app from source, install Xcode Command Line Tools, run `./
 
 ## Try it with one folder
 
-1. Save [Roof Replacement 2024.pdf](https://raw.githubusercontent.com/RamboRogers/CyberData/v0.2.3/docs/demo/Roof%20Replacement%202024.pdf) in an empty folder, or use [`docs/demo`](docs/demo) from an extracted archive or checkout. Open the [local dashboard](http://127.0.0.1:8766/#folders) and add **only that folder**.
+1. Save [Roof Replacement 2024.pdf](https://raw.githubusercontent.com/RamboRogers/CyberData/v2.2.4/docs/demo/Roof%20Replacement%202024.pdf) in an empty folder, or use [`docs/demo`](docs/demo) from an extracted archive or checkout. Open the [local dashboard](http://127.0.0.1:8766/#folders) and add **only that folder**.
 2. In **Search**, choose **Keyword** and search for `roof replacement`. Open the PDF and check the payment on page 1.
 3. Choose **Find in File**, search for `Warranty desk` and open the hit on **page 4**. Select **View page** to compare the number and expiration date against the original.
 
@@ -118,6 +118,36 @@ Open [**AI Connect**](http://127.0.0.1:8766/#connect) on the machine running Cyb
 Choose **Test connection** to verify that the local relay reaches the index. Start a fresh conversation or restart the client to load the configuration. In Hermes, ask the roof question above and request a page citation. Other agents can use the same CyberData tools.
 
 AI Connect preserves existing MCP entries. You can update the setup or uninstall the parts CyberData manages. [See exact paths, manual setup and the five search tools.](docs/GUIDE.md#search-with-an-agent)
+
+## Remote MCP on a NAS
+
+**New in 2.2.4.** Run CyberData where your documents live. From a browser, manage watched folders, exclusions, models, indexing and schedules on a headless host. Connect Hermes, Codex or another Streamable HTTP client with a separate key for each agent.
+
+Use the [Linux standalone service](#linux) on your NAS. From the extracted folder, run the following as the service user, replacing `192.168.1.20` with your server’s address. If you already use HTTP MCP, [update your client settings](docs/REMOTE_MCP.md#upgrading-and-troubleshooting).
+
+```sh
+umask 077
+mkdir -p "$HOME/.config/cyberdata"
+keyfile="$HOME/.config/cyberdata/admin.key"
+test -e "$keyfile" || ./cyberdata keygen > "$keyfile"
+CYBERDATA_ADMIN_KEY="$(cat "$keyfile")" ./cyberdata serve --headless 192.168.1.20
+```
+
+1. [Transfer and verify the public CA](docs/REMOTE_MCP.md#headless-quickstart) before signing in at `https://192.168.1.20:8768/`. CyberData creates the CA and renews the server certificates automatically. Keep the administrator key private.
+2. Add a server folder. Under **Remote access → New key**, choose the folders that agent can read. Save the key when it appears.
+3. Copy the client setup for `https://192.168.1.20:8767/mcp`. You can rotate and revoke keys without restarting.
+
+Both listeners are off by default. Headless mode disables the ordinary loopback dashboard and keeps local stdio available. Administration requires HTTPS. MCP also supports [your own certificate](docs/REMOTE_MCP.md#serve-https-directly), [HTTP over an encrypted VPN](docs/REMOTE_MCP.md#http-over-a-vpn) or [SSH forwarding](docs/REMOTE_MCP.md#start-with-an-ssh-tunnel).
+
+### Search documents and diagrams
+
+Find a chart by its title or a map by a label inside an SVG or compressed SVGZ. **Find in File** and **Read Source** return the text in drawing order. Graphics made only of paths and shapes have searchable file metadata. CyberData also reads [Office templates, PowerPoint shows, OpenDocument drawings and XHTML](docs/GUIDE.md#documents-and-diagrams).
+
+### Search audio, videos and photos
+
+CyberData reads audio, video and photo metadata locally. Search for an embedded title, a camera model, a codec or a resolution like `1920x1080`. A descriptive name or title usually gives CyberData enough information to skip visual analysis.
+
+For an ambiguous file such as `VID_0001.mp4`, an approved vision model can describe up to three sampled frames in one preview. Video frames and HEIC or AVIF previews require an optional local FFmpeg installation. Most photo formats work with built-in readers. For selected JPEGs, CyberData skips large metadata blocks and sends a preview of up to 1,024 pixels on the long edge. [Set up media indexing and review privacy controls](docs/MEDIA.md).
 
 ## Local models on Apple silicon
 
@@ -154,6 +184,8 @@ You decide which files can be found, which models can process them and which age
 **For an entirely local workflow, use local indexing models and a local agent model.** Keep the dashboard on its default loopback address. The local relay uses an owner-only Unix socket on macOS and Linux or a named pipe restricted to your Windows account. HTTP MCP is off by default. Treat the SQLite index and its backups as sensitive because they can contain text, paths and summaries.
 
 ### Excluding subfolders
+
+CyberData automatically skips [temporary files](docs/GUIDE.md#temporary-files) such as Office owner files, editor swap files and incomplete downloads. Finished files become searchable under their saved names.
 
 Use **Excluded subfolders** to keep a directory out of search and source reads. **Filenames only** stops automatic content processing and model calls for that folder. It still permits explicit source reads and does not erase earlier previews. For sensitive material, [configure exclusions before the first scan](docs/GUIDE.md#excluding-subfolders) or add a narrower folder.
 

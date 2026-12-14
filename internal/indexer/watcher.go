@@ -11,8 +11,8 @@ import (
 	"runtime"
 	"time"
 
-	"github.com/RamboRogers/cyberdata/internal/policy"
-	"github.com/RamboRogers/cyberdata/internal/store"
+	"github.com/RamboRogers/cyberdata/v2/internal/policy"
+	"github.com/RamboRogers/cyberdata/v2/internal/store"
 	"github.com/fsnotify/fsnotify"
 )
 

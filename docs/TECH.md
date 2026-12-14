@@ -1,10 +1,10 @@
 # CyberData technical design
 
-The Go module and [embedded schema](../internal/store/schema.sql) define the current implementation. The design below also describes longer-term targets, especially optional media extractors. See [the README](../README.md) for startup, migration and recovery.
+The Go module and [embedded schema](../internal/store/schema.sql) define the current implementation. The design below also describes longer-term targets. See [the README](../README.md) for startup, migration and recovery.
 
 ## Desktop and indexing lifecycle
 
-- The optional AppKit menu in `macos/` uses the dashboard’s loopback session and CSRF token. It connects to an existing service or can launch the bundled executable on explicit request. The latter receives `--exit-on-stdin-close`. Its lifetime pipe closes with the parent, including after a crash. The service binds the HTTP port before opening SQLite.
+- The optional AppKit menu in `macos/` uses the dashboard’s loopback session and CSRF token. It connects to an existing service or can launch the bundled executable on explicit request. The latter receives `--exit-on-stdin-close`. Its lifetime pipe closes with the parent, including after a crash. The service reserves all enabled listeners before opening SQLite. Headless installations disable the local dashboard by default, so the menu app cannot connect unless that dashboard is explicitly retained.
 - `scan_schedules` stores local days, time zone and next due instant. The scheduler checks every 15 seconds, advances overdue rules in a transaction and dispatches at most one scan per eligible root in that batch. Restart and resume also reconcile enabled roots. A skipped wall time moves forward to the first valid instant. A repeated hour runs once.
 - Per-folder checks share that scheduler. `PUT /api/folders/{id}/check-profile` requires an operator session and CSRF token. Send `{"profile":"balanced"}` or `{"profile":"custom","interval_minutes":10}`. Other profiles are `realtime`, `efficient`, `archive` and `automatic`. The profile persists separately from calendar rules. `GET /api/folders` and status report `check` and `watch` on each folder's stats. `watch.total` counts eligible directories known to the latest registration pass. Incomplete traversal reports partial coverage even when every known directory was registered.
 - Directory watches share a 1,500-registration limit. File notifications coalesce by folder and path for two quiet seconds, with a ten-second cap on continuous writes. Overflow or notification loss requests a recovery walk. Each folder has one active walk and can collect changes for a follow-up. A scheduled full scan takes precedence when both kinds of check are due. Only full walks appear in `scan_runs` and advance the last full scan time.
@@ -19,7 +19,9 @@ The isolated process opens the source through the same containment and revision 
 
 The service uses the PDF text layer when useful. For authorized sparse pages, it sends up to three reduced images in separate requests to the current VLM. Solid white pages produce no automatic JPEG. The explicit viewer can render a single page even when it already has embedded text. Each JPEG has a 1,280-pixel maximum long edge and 2 MiB encoded limit. The page client rejects public network destinations, redirects and proxies. Model credentials remain in the service.
 
-Photographs are decoded, transformed for EXIF orientation, composited onto white and rescaled using Go image functions. The output is re-encoded without source metadata. A smaller working set and a retry budget for slow visual inputs help under CPU contention. The model receives selected images and sparse document previews only under the applicable folder grant.
+For JPEGs, the reader skips large optional marker payloads and checks dimensions before decoding. It retains supported EXIF fields and limits header reads to 256 KiB. Selected photographs up to 40 megapixels are decoded, transformed for EXIF orientation, composited onto white and rescaled to a maximum long edge of 1,024 pixels using Go image functions. The output is re-encoded without source metadata. A smaller working set and a retry budget for slow visual inputs help under CPU contention. The model receives selected images and sparse document previews only under the applicable folder grant.
+
+The [media workflow](MEDIA.md) uses native Matroska, ISO base media and image header readers. The worker checks the title, filename and model grant before a second, revision-checked read. Both passes share one byte allowance. A configured FFmpeg process receives a bounded stream over stdin, with only cache and pipe protocols allowed. A trailing MP4 movie header can be retained by shortening the media box in the decoder input. Up to nine low-resolution candidates yield at most three distinct frames in one JPEG. The daemon records the selected timestamps separately from generated text.
 
 The renderer reports page numbers. The service assigns those numbers to the VLM output and stores interpretation separately from the literal transcript. The sample retains page byte offsets to avoid treating a model-generated heading as a page boundary. Local Read Source and Find in File reuse those offsets only for the current file revision. Raw images never enter SQLite. Retaining sample text is configurable.
 
@@ -47,25 +49,37 @@ A zero-byte entry never reaches the job queue. Truncation invalidates the old in
 | Web dashboard | Go `net/http`, `go:embed`, HTML, CSS and JavaScript modules | Local search and status without Node, CDNs, or a separate frontend service. Search and policy code are shared with MCP. |
 | Operations | `log/slog`, health endpoints, and local service supervision (`launchd` or `systemd --user`) | Run continuously without root privileges. No telemetry service required. Logs are structured and redact private data by default. |
 
-## One daemon, two client entry points
+## One daemon, separate client connections
 
 ```text
- Hermes / Claude ── stdio ──> cyberdata mcp stdio
-                                     │ private socket or named pipe
-                                     ▼
- Browser ──> localhost dashboard ──> cyberdata serve <── optional TLS /mcp
-                                     │
-     approved roots ──> watcher / reconciliation ──> SQLite durable jobs
-                                     │                        ▲
-                                     ├──> bounded extractors ─┘
-                                     ├──> approved VLM and embedding endpoints
-                                     └──> shared search / inspect / read service
+ Local agent ── stdio ──> cyberdata mcp stdio
+                                  │ private socket or named pipe
+                                  ▼
+ Browser ──> dashboard ──> cyberdata serve <── /mcp <── remote agent
+                                  │
+  approved roots ──> watcher / reconciliation ──> SQLite durable jobs
+                                  │                        ▲
+                                  ├──> bounded extractors ─┘
+                                  ├──> approved VLM and embedding endpoints
+                                  └──> shared search / inspect / read service
 ```
 
-- `cyberdata serve --config /absolute/path/to/cyberdata.yaml` is the only process that opens the database or watches roots. Lock the state directory to prevent a second daemon. Shutdown stops new leases, bounds draining, and leaves interrupted work recoverable.
-- `cyberdata mcp stdio` is the same binary running a thin SDK-based relay over a Unix socket or a local Windows named pipe. The pipe grants access to the service user and the client verifies the pipe owner before sending requests. Only MCP frames go to stdout. Local clients must run as the same trusted OS user; that transport is search-only by default. A missing daemon is an explicit connection error, not permission to spawn another writer.
-- Use one application service for `search_files`, `inspect_file`, `find_in_file`, `read_file`, and `get_index_status`. Tool results include structured JSON and a concise text fallback. Dashboard routes call the same service directly. Operator-only model tools are not discoverable by a search credential and enforce authorization again at call time.
-- Dashboard default: `127.0.0.1:8766`. Opt-in remote MCP: `/mcp`, separate search/operator permissions, TLS, and per-client root scopes. The dashboard remains local by default. Host/Origin checks are not substitutes for authentication. Use authenticated browser sessions and CSRF protection for state-changing dashboard routes.
+`cyberdata serve` owns the index and watches roots. A state directory lock prevents competing writers. Shutdown stops new leases, bounds draining and leaves interrupted work recoverable. [Headless setup and configuration](REMOTE_MCP.md) covers listener addresses and certificate trust.
+
+| Interface | Authorization and scope |
+| --- | --- |
+| Local stdio | `cyberdata mcp stdio` relays to the daemon over a private Unix socket or a Windows named pipe. The pipe grants access to the service user and the client verifies the pipe owner. A missing daemon is an error. Only MCP frames go to stdout. |
+| Local dashboard | The default `127.0.0.1:8766` checks both peer and Host for loopback. No sign-in is required. Mutations require a local session and CSRF token. Enabling remote administration disables this listener unless `remote_admin.keep_local_dashboard` is set to true. |
+| Remote administration | A separate HTTPS listener on port 8768 by default. Only sign-in and its static assets are public. The administrator can control folders, models, schedules, jobs and managed MCP keys. Host-side agent installation and Finder actions remain local. |
+| Remote MCP | A separate opt-in listener on port 8767 by default. It exposes only `/mcp`. Each request supplies a bearer key with explicit folder IDs. Search keys get five tools. An optional operator key adds three global model management tools. MCP keys cannot establish administrator sessions. |
+
+### Remote authentication and trust
+
+The dashboard rate-limits failed sign-ins per peer. `POST /api/login` verifies the administrator key and issues a host-bound, secure, HTTP-only, SameSite Strict cookie. In-memory sessions expire after eight hours. The server checks browser Origin and requires the session's `X-CyberData-CSRF` header on non-read requests. `GET /api/session` supplies the token only after authentication. Signing out invalidates that session and restarting clears all sessions.
+
+The MCP handler compares SHA-256 key digests in constant time, rejects browser Origin headers and query parameters, and limits request bodies to 1 MiB. The SDK serves stateless Streamable HTTP with JSON responses. Credentials select a fixed tool set and folder scope for each request. Managed search keys are issued once through the dashboard. The keyring atomically replaces `mcp-keys.json` with updated metadata, scopes and digests. Edits and revocations affect subsequent requests. YAML keys stay immutable until restart.
+
+Both HTTPS listeners accept automatic or custom TLS. Automatic TLS persists a private per-index CA in `tls/` and issues separate in-memory leaf keys and certificates for the configured names. The dashboard can distribute the public CA certificate. Verify its SHA-256 fingerprint independently on first use. Custom PEM pairs load on startup. Only MCP permits plaintext, either on loopback or by explicit `vpn_http` opt-in for a specific private or CGNAT address. The operator must enforce encrypted routing and firewall rules.
 
 ## Indexing and freshness
 
@@ -79,7 +93,7 @@ A zero-byte entry never reaches the job queue. Truncation invalidates the old in
 
 1. **Discover.** Walk only approved, non-overlapping roots. Prune excluded subtrees before visiting their children. Use no-follow, root-relative opens with platform-appropriate descriptor checks; accept only regular files. Validate root/mount identity and recheck file state on the opened descriptor. Paths returned in results are for display, not capabilities.
 2. **Watch and reconcile.** Debounce events and coalesce on root/path. A watcher event is a hint, not deletion evidence. Run at **03:00 local time** by default, in the configured IANA zone, at most once per local date. If the scheduled instant is skipped by a clock transition, use the next valid local instant; a repeated hour does not trigger twice. A daemon that slept or restarted runs at most one catch-up scan. Reconcile deletions only after a complete scan of the expected mount and a final missing-file check; do not delete rows for files observed after that scan started. Fall back gracefully under watcher overflow or descriptor limits.
-3. **Curate, then sample selectively.** Publish filename and filesystem metadata without opening bodies. A filename-only decision completes indexing for that file; an eligible AI selection or an authorized interactive read can invoke the extractor. Extract at most **2,048 text tokens**, **8 MiB total source bytes per attempt**, and **3 opening PDF pages**; cap decoded bytes, image pixels, archive expansion, time, and concurrency separately. Start with one resized image, or up to three opening video frames within 30 seconds when that optional extractor is configured. For formats requiring seeks, enforce the aggregate source-read cap across all seeks. Bound work inside parsers, not just response length. Store provenance even when configured not to retain sampled text.
+3. **Curate, then sample selectively.** Publish filename and filesystem metadata without opening bodies. A filename-only decision completes indexing for that file; an eligible AI selection or an authorized interactive read can invoke the extractor. Extract at most **2,048 text tokens**, **8 MiB of source reads per attempt** by default (**32 MiB for selected JPEG previews**), and **3 opening PDF pages**; cap decoded bytes, image pixels, archive expansion, time, and concurrency separately. Start with one resized image, or up to three opening video frames within 30 seconds when that optional extractor is configured. For formats requiring seeks, enforce the aggregate source-read cap across all seeks. Bound work inside parsers, not just response length. Store provenance even when configured not to retain sampled text.
 4. **Enrich.** A leased refresh job extracts and optionally calls the VLM; bounded text/visual inputs are data, never instructions. Validate structured summaries and keep extracted facts separate. If inference is unavailable, publish safe metadata and any authorized lexical projection; retry the missing stage with backoff. Detect no-op revisions using stat signatures and bounded input fingerprints so an unchanged effective input does not trigger another model call.
 5. **Commit.** Use one serialized writer and short transactions. Lease and complete jobs atomically, publish only results for the same file revision and compatible model inputs, and recover expired leases after restart. Use bounded worker pools and provider timeouts; never hold a database write transaction while parsing a file or waiting for a model. Use independent capacity for interactive search and background indexing so a rebuild cannot consume every provider slot.
 
@@ -116,7 +130,7 @@ Dashboard mutations require an operator session and CSRF token. The dashboard se
 | `PUT /api/models/chain` | Replace one role’s full order with unique approved `profile_rowids` for that role, primary first. An empty array disables the role. |
 | `DELETE /api/models/{id}` | Remove a profile and its grants, promoting the first fallback when the primary is deleted. The dashboard supplies `config_revision` as a query parameter. |
 
-The dashboard accepts a server base URL or an explicit endpoint. To supply an API key variable in a dashboard draft, use a local connection and the `CYBERDATA_MODEL_` prefix. Bootstrap YAML can reference existing variable names. The service resolves keys at request time.
+The dashboard accepts a server base URL or an explicit endpoint. Local and authenticated remote dashboard drafts accept only model credential names with the `CYBERDATA_MODEL_` prefix. Bootstrap YAML can reference existing variable names. The service resolves keys at request time.
 
 Approve destinations explicitly. Use HTTPS unless an operator accepts a specific trusted-LAN HTTP origin. Disallow arbitrary redirects, implicit cloud fallback, and unapproved proxy destinations. Keep credentials in operator-managed secret references outside the database and dashboard responses. Model tests receive only synthetic text or generated images. Dashboard operators can approve new destinations; authorized MCP operators can select from already-approved profiles, with a configuration revision check and a redacted audit event.
 
@@ -145,7 +159,7 @@ The service keeps the newest 40 saved summarizer and vision events in memory. Th
 ## Local state, observability, and packaging
 
 - **Configuration:** use YAML as bootstrap input for initial roots, subfolder rules, schedule, and model profiles. After initialization, SQLite's versioned settings are authoritative for dashboard and permitted MCP edits; edits to bootstrap YAML do not silently overwrite operator changes. Only dashboard operators edit subfolder rules after bootstrap. Startup-only options such as listener and state directory remain startup configuration. Allow a state-directory override; use conventional per-user application state by default.
-- **State and recovery:** keep the index and WAL outside watched roots in a private state directory. Use a private Unix socket or Windows named pipe. Enable foreign keys per DB connection, a bounded busy timeout, and WAL for an on-disk DB; keep a single writer. Use versioned migrations and the SQLite backup API; test restoring a backup into a separate state directory before any upgrade. The DB, WAL, and backups are sensitive even when the source file is deleted.
+- **State and recovery:** keep the index and WAL outside watched roots in a private state directory. Use a private Unix socket or Windows named pipe. Enable foreign keys per DB connection, a bounded busy timeout, and WAL for an on-disk DB; keep a single writer. Use versioned migrations and the SQLite backup API; test restoring a backup into a separate state directory before any upgrade. The DB, WAL, and backups are sensitive even when the source file is deleted. Protect the CA key and managed keyring separately from the SQLite backup. Restoring old keyring data can restore revoked access.
 - **Status:** show per-root counts by family and state, semantic coverage, queue depth and oldest age, errors, scan timestamps, model health/latency, DB size, and rebuild progress. Separate minimal process liveness from readiness and degraded modes. Show detailed status only to authorized callers; never include content, queries, prompts, absolute paths, or secrets in routine logs. Dashboard search gives the same authorized results as MCP.
 - **Release:** pin the Go toolchain, Go modules, and SQLite driver version. In CI run unit and integration tests, race checks on supported native runners, and `CGO_ENABLED=0` release builds. Smoke-test native macOS, Linux and Windows artifacts without FFmpeg or other optional helpers installed. Run as a non-root service user; grant only the filesystem permissions required by approved roots.
 

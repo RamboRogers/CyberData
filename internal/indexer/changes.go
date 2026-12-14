@@ -11,8 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/RamboRogers/cyberdata/internal/policy"
-	"github.com/RamboRogers/cyberdata/internal/store"
+	"github.com/RamboRogers/cyberdata/v2/internal/policy"
+	"github.com/RamboRogers/cyberdata/v2/internal/store"
 )
 
 // fsnotify only supplies hints. A saved path can now be a symlink, belong

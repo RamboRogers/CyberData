@@ -16,10 +16,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/RamboRogers/cyberdata/internal/config"
-	"github.com/RamboRogers/cyberdata/internal/models"
-	"github.com/RamboRogers/cyberdata/internal/policy"
-	"github.com/RamboRogers/cyberdata/internal/store"
+	"github.com/RamboRogers/cyberdata/v2/internal/config"
+	"github.com/RamboRogers/cyberdata/v2/internal/models"
+	"github.com/RamboRogers/cyberdata/v2/internal/policy"
+	"github.com/RamboRogers/cyberdata/v2/internal/store"
 )
 
 type Engine struct {
@@ -431,6 +431,9 @@ func (e *Engine) scanRoot(owner context.Context, rootID, trigger string, async b
 		mimeType := mime.TypeByExtension("." + ext)
 		if idx := strings.IndexByte(mimeType, ';'); idx >= 0 {
 			mimeType = strings.TrimSpace(mimeType[:idx])
+		}
+		if policy.ReaderExtension(ext) == "svg" {
+			mimeType = "image/svg+xml"
 		}
 		family := policy.DetectFileFamily(ext, mimeType)
 

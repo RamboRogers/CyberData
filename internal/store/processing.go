@@ -8,7 +8,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 )
 
 // Jobs are keyed to the primary, even if only a fallback can receive
@@ -40,12 +39,12 @@ func (s *Store) PreviewRoute(ctx context.Context, rootID string) (primaryID, vis
 // The inventory walk determines eligibility. The model can recommend
 // enrichment, but it cannot suppress a local preview or grant itself access.
 func (s *Store) QueueMissingPreviews(ctx context.Context, rootID string, labels map[int64]bool) (int, error) {
-	return s.QueuePreviews(ctx, rootID, labels, nil)
+	return s.QueuePreviews(ctx, rootID, labels, nil, false)
 }
 
 // A nil selection includes the entire folder. Watcher and periodic checks
 // can restrict the same policy and job checks to changed rows.
-func (s *Store) QueuePreviews(ctx context.Context, rootID string, labels map[int64]bool, selected []int64) (int, error) {
+func (s *Store) QueuePreviews(ctx context.Context, rootID string, labels map[int64]bool, selected []int64, ffmpegEnabled bool) (int, error) {
 	var labeled []int64
 	for id, enabled := range labels {
 		if enabled {
@@ -71,84 +70,84 @@ func (s *Store) QueuePreviews(ctx context.Context, rootID string, labels map[int
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
-
-	// Local previews may predate the first model or its content grant.
-	// Upgrade unsummarized selections once without replaying an explicitly
-	// cancelled or failed job. Only a permitted vision route can upgrade images.
-	rows, err := tx.QueryContext(ctx, `
- WITH routes AS (`+previewRoots+`), labels AS (SELECT value FROM json_each(?))
- SELECT f.file_rowid, f.file_revision, COALESCE(p.primary_id,0),
-   COALESCE(sa.method IN ('image_preview','iwork_preview') AND p.vision,0)
- FROM files f JOIN roots r ON r.root_id=f.root_id
- LEFT JOIN samples sa ON sa.file_rowid=f.file_rowid AND sa.file_revision=f.file_revision
- LEFT JOIN summaries su ON su.file_rowid=f.file_rowid AND su.file_revision=f.file_revision
- LEFT JOIN routes p ON p.root_id=f.root_id
- WHERE f.root_id=? `+scope+` AND r.health IN ('ready','degraded') AND `+jobFilePolicy+`
- AND NOT EXISTS(SELECT 1 FROM index_jobs j WHERE j.file_rowid=f.file_rowid AND j.file_revision=f.file_revision
-     AND j.kind='refresh_file' AND (j.state IN ('queued','leased') OR `+cancelledJob+` OR
-     (j.pipeline_key LIKE 'portable-v1:%' AND j.state='dead')))
- AND (
-   (sa.file_rowid IS NOT NULL AND su.file_rowid IS NULL AND p.primary_id IS NOT NULL AND
-      CASE WHEN sa.method IN ('image_preview','iwork_preview') THEN p.vision
-           ELSE f.file_rowid IN (SELECT value FROM labels) END)
-   OR (NOT EXISTS(SELECT 1 FROM index_jobs j WHERE j.file_rowid=f.file_rowid AND j.file_revision=f.file_revision
-       AND j.kind='refresh_file' AND j.pipeline_key LIKE 'portable-v1:%'
-       AND (j.pipeline_key<>'portable-v1:local' OR p.primary_id IS NULL))
-     AND (sa.file_rowid IS NULL OR f.index_state IN ('unsupported','pending','failed')
-       OR (sa.method IN ('pdf_text','pdf_text_v2','docx_blocks','pptx_slides','html_text','image_metadata','iwork_metadata')
-           AND COALESCE(sa.sample_tokens,0)=0 AND su.file_rowid IS NULL)
-       OR EXISTS(SELECT 1 FROM index_jobs j WHERE j.file_rowid=f.file_rowid AND j.file_revision=f.file_revision
-         AND j.state='dead' AND j.kind='refresh_file' AND j.error_code IN ('extract_timeout','extract_failed','extract_crash','extract_budget','pdf_unreadable')))))
- ORDER BY f.size_bytes, f.file_rowid`, args...)
-	if err != nil {
-		return 0, err
-	}
-	defer rows.Close()
-	type item struct {
-		row, rev, profile int64
-		vision            bool
-	}
-	var batch []item
-	for rows.Next() {
-		var r item
-		if err := rows.Scan(&r.row, &r.rev, &r.profile, &r.vision); err != nil {
-			return 0, err
-		}
-		batch = append(batch, r)
-	}
-	if err := rows.Err(); err != nil {
-		return 0, err
-	}
+	// Queue the eligible rows in one statement so even an initial NAS scan
+	// doesn't need a Go allocation and an INSERT per file. A media revision
+	// gets one metadata pass, including previously unsupported containers.
+	// Only an unresolved, unsummarized item can later gain a visual pass.
 	now := NowMs()
-	queued := 0
-	for _, r := range batch {
-		key := "portable-v1:local"
-		if r.profile != 0 {
-			key = fmt.Sprintf("portable-v1:p%d", r.profile)
-			if r.vision {
-				key += ":vision"
-			} else if labels[r.row] {
-				key += ":label"
-			}
-		}
-		res, err := tx.ExecContext(ctx, `
-    INSERT INTO index_jobs(file_rowid,file_revision,kind,pipeline_key,state,run_after,updated_at)
-    VALUES(?,?,'refresh_file',?,'queued',?,?) ON CONFLICT DO NOTHING`, r.row, r.rev, key, now, now)
-		if err != nil {
-			return 0, err
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return 0, err
-		}
-		queued += int(n)
+	res, err := s.db.ExecContext(ctx, `
+ WITH routes AS (`+previewRoots+`), labels AS (SELECT value FROM json_each(?)),
+ eligible AS (
+   SELECT f.file_rowid, f.file_revision, f.size_bytes, f.index_state, f.facts_json,
+          sa.method, sa.sample_tokens, sa.extractor_version,
+          (su.file_rowid IS NULL OR su.profile_rowid IS NULL) AS unsummarized,
+          p.primary_id, p.vision, f.file_rowid IN (SELECT value FROM labels) AS labeled,
+          CASE
+            WHEN sa.method IN ('mp4_metadata','matroska_metadata','avi_metadata','asf_metadata','mpegts_metadata','mpegps_metadata','flv_metadata','ogg_metadata','video_frames') THEN 'ffmpeg'
+            WHEN sa.method = 'audio_metadata' THEN 'metadata'
+            WHEN sa.method = 'raw_metadata' THEN 'native'
+            WHEN sa.extractor_version='media-v1' AND sa.method IN ('image_metadata','image_preview') THEN
+              CASE WHEN json_extract(f.facts_json,'$.format') IN ('heic','heif','avif') THEN 'ffmpeg'
+                   WHEN json_extract(f.facts_json,'$.format') = 'jxl' THEN 'metadata'
+                   ELSE 'native' END
+            WHEN sa.method IS NOT NULL AND sa.method NOT IN ('image_metadata','image_preview') THEN NULL
+            WHEN f.extension IN ('jpg','jpeg','png','gif','webp','tif','tiff','psd','bmp','dng','cr2','cr3','nef','arw','orf','rw2','raf','pef','srw') THEN 'native'
+            WHEN f.extension IN ('mp4','m4v','mov','mkv','webm','heic','heif','avif','avi','wmv','asf','m2ts','mts','m2t','mpg','mpeg','vob','flv','f4v','ogv','3gp','3g2') THEN 'ffmpeg'
+            WHEN f.extension IN ('m4a','m4b','m4r','mka','flac','mp3','ogg','oga','opus','spx','wav','wave','aif','aiff','aifc','wma','caf','wv','ape','mpc','dsf','dff','jxl') THEN 'metadata'
+          END AS media_decoder
+   FROM files f JOIN roots r ON r.root_id=f.root_id
+   LEFT JOIN samples sa ON sa.file_rowid=f.file_rowid AND sa.file_revision=f.file_revision
+   LEFT JOIN summaries su ON su.file_rowid=f.file_rowid AND su.file_revision=f.file_revision
+   LEFT JOIN routes p ON p.root_id=f.root_id
+   WHERE f.root_id=? `+scope+` AND r.health IN ('ready','degraded') AND `+jobFilePolicy+`
+   AND json_extract(f.facts_json,'$.processing_reason') IS NOT 'encrypted'
+   AND NOT EXISTS(SELECT 1 FROM index_jobs j WHERE j.file_rowid=f.file_rowid AND j.file_revision=f.file_revision
+       AND j.kind='refresh_file' AND (j.state IN ('queued','leased') OR `+cancelledJob+` OR
+       (j.state='dead' AND (j.pipeline_key LIKE 'portable-v1:%' OR j.pipeline_key LIKE 'media-v1:%'))))
+ ), candidates AS (
+   SELECT *, unsummarized AND vision AND (media_decoder='native' OR (media_decoder='ffmpeg' AND ?)) AS can_render
+   FROM eligible
+ )
+ INSERT INTO index_jobs(file_rowid,file_revision,kind,pipeline_key,state,run_after,updated_at)
+ SELECT file_rowid, file_revision, 'refresh_file',
+   CASE
+     WHEN media_decoder IS NOT NULL THEN
+       CASE WHEN can_render THEN 'media-v1:p' || primary_id || ':vision' ELSE 'media-v1:local' END
+     WHEN primary_id IS NULL THEN 'portable-v1:local'
+     ELSE 'portable-v1:p' || primary_id ||
+       CASE WHEN method IN ('image_preview','iwork_preview') AND vision THEN ':vision'
+            WHEN labeled THEN ':label' ELSE '' END
+   END, 'queued', ?, ?
+ FROM candidates c
+ WHERE CASE
+   WHEN media_decoder IS NOT NULL THEN
+     CASE WHEN extractor_version='media-v1' THEN
+       can_render AND json_extract(facts_json,'$.visual_status') IN ('no_vision','no_decoder','retry_jpeg')
+     ELSE unsummarized AND NOT EXISTS(SELECT 1 FROM index_jobs j WHERE j.file_rowid=c.file_rowid AND j.file_revision=c.file_revision
+         AND j.kind='refresh_file' AND j.pipeline_key LIKE 'media-v1:%') END
+   ELSE
+     (method IS NOT NULL AND unsummarized AND primary_id IS NOT NULL AND
+       CASE WHEN method IN ('image_preview','iwork_preview') THEN vision ELSE labeled END)
+     OR (NOT EXISTS(SELECT 1 FROM index_jobs j WHERE j.file_rowid=c.file_rowid AND j.file_revision=c.file_revision
+         AND j.kind='refresh_file' AND j.pipeline_key LIKE 'portable-v1:%'
+         AND (j.pipeline_key<>'portable-v1:local' OR c.primary_id IS NULL))
+       AND (method IS NULL OR index_state IN ('unsupported','pending','failed')
+         OR (method IN ('pdf_text','pdf_text_v2','docx_blocks','pptx_slides','html_text','image_metadata','iwork_metadata')
+             AND COALESCE(sample_tokens,0)=0 AND unsummarized)
+         OR EXISTS(SELECT 1 FROM index_jobs j WHERE j.file_rowid=c.file_rowid AND j.file_revision=c.file_revision
+           AND j.state='dead' AND j.kind='refresh_file' AND j.error_code IN ('extract_timeout','extract_failed','extract_crash','extract_budget','pdf_unreadable'))))
+ END
+ ORDER BY size_bytes, file_rowid
+ -- A stale grant or a mislabeled HEIC can yield metadata from a vision job.
+ -- Reuse that key when the required permission or decoder becomes available.
+ ON CONFLICT(file_rowid,file_revision,kind,pipeline_key) DO UPDATE SET
+    state='queued', attempts=0, run_after=excluded.run_after, updated_at=excluded.updated_at, error_code=NULL
+ WHERE index_jobs.state='done' AND excluded.pipeline_key LIKE 'media-v1:p%:vision'`, append(args, ffmpegEnabled, now, now)...)
+	if err != nil {
+		return 0, err
 	}
-	return queued, tx.Commit()
+	n, err := res.RowsAffected()
+	return int(n), err
 }
 
 func supersedeOldFailures(ctx context.Context, tx *sql.Tx, id, rev int64) error {

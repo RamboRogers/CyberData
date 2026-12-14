@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/RamboRogers/cyberdata/internal/extract"
-	"github.com/RamboRogers/cyberdata/internal/store"
+	"github.com/RamboRogers/cyberdata/v2/internal/extract"
+	"github.com/RamboRogers/cyberdata/v2/internal/store"
 )
 
 // Like the daemon executable, the package test binary can run a one-shot

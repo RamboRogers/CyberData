@@ -152,3 +152,15 @@ func TestDualVectorLifecycleAndCosine(t *testing.T) {
 		}
 	}
 }
+
+func TestRootExclusionFailureRollsBackRoot(t *testing.T) {
+	st := activityStore(t)
+	ctx := t.Context()
+	// Simulate a write failure after the first exclusion has been inserted.
+	if _, err := st.AddRoot(ctx, "new", t.TempDir(), "New root", "", "test", "hidden", "hidden"); err == nil {
+		t.Fatal("expected duplicate exclusion constraint")
+	}
+	if _, err := st.GetRoot(ctx, "new"); err != ErrNotFound {
+		t.Fatalf("root added without its complete policy: %v", err)
+	}
+}

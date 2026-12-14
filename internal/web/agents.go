@@ -14,8 +14,8 @@ import (
 	"os/exec"
 	"time"
 
-	"github.com/RamboRogers/cyberdata/internal/agentsetup"
-	"github.com/RamboRogers/cyberdata/internal/version"
+	"github.com/RamboRogers/cyberdata/v2/internal/agentsetup"
+	"github.com/RamboRogers/cyberdata/v2/internal/version"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 

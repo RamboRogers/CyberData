@@ -14,7 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/RamboRogers/cyberdata/internal/store"
+	"github.com/RamboRogers/cyberdata/v2/internal/store"
 )
 
 // PDFInsights are model interpretation. They are never used as a verbatim

@@ -19,7 +19,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/RamboRogers/cyberdata/internal/policy"
+	"github.com/RamboRogers/cyberdata/v2/internal/policy"
 	_ "modernc.org/sqlite"
 )
 
@@ -74,6 +74,10 @@ func Open(dbPath string) (*Store, error) {
 	}
 
 	s := &Store{db: db, dbPath: dbPath}
+	if err := s.migrateSummariesNullableProfile(); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate summaries schema: %w", err)
+	}
 	if err := s.ensureSettings(); err != nil {
 		db.Close()
 		return nil, err
@@ -114,6 +118,53 @@ func (s *Store) ensureSettings() error {
 		VALUES (1, 1, '03:00', 'America/New_York', 0)
 	`)
 	return err
+}
+
+// Allow summaries.profile_rowid to be NULL for local metadata summaries synthesized without an LLM.
+func (s *Store) migrateSummariesNullableProfile() error {
+	var notNull int
+	err := s.db.QueryRow(`SELECT "notnull" FROM pragma_table_info('summaries') WHERE name = 'profile_rowid'`).Scan(&notNull)
+	if err != nil || notNull == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, err := s.db.Exec(`PRAGMA foreign_keys = OFF`); err != nil {
+		return err
+	}
+	defer func() { _, _ = s.db.Exec(`PRAGMA foreign_keys = ON`) }()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmts := []string{
+		`CREATE TABLE summaries_v2 (
+			file_rowid INTEGER PRIMARY KEY,
+			file_revision INTEGER NOT NULL,
+			profile_rowid INTEGER REFERENCES model_profiles,
+			summary_prompt_version TEXT NOT NULL,
+			summary_input_hash TEXT NOT NULL,
+			content_summary TEXT NOT NULL CHECK (length(content_summary) > 0),
+			generated_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(generated_json) AND json_type(generated_json) = 'object'),
+			summary_updated_at INTEGER NOT NULL,
+			UNIQUE (file_rowid, file_revision),
+			FOREIGN KEY (file_rowid, file_revision) REFERENCES samples(file_rowid, file_revision) ON DELETE CASCADE
+		) STRICT`,
+		`INSERT INTO summaries_v2 SELECT file_rowid, file_revision, profile_rowid, summary_prompt_version, summary_input_hash, content_summary, generated_json, summary_updated_at FROM summaries`,
+		`DROP TABLE summaries`,
+		`ALTER TABLE summaries_v2 RENAME TO summaries`,
+		`CREATE TRIGGER IF NOT EXISTS summary_input_changed AFTER UPDATE OF content_summary ON summaries
+		WHEN NEW.content_summary <> OLD.content_summary BEGIN
+			DELETE FROM summary_vectors WHERE file_rowid = OLD.file_rowid;
+		END`,
+	}
+	for _, stmt := range stmts {
+		if _, err := tx.Exec(stmt); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func NewID(prefix string) string {
@@ -236,6 +287,7 @@ type FileRecord struct {
 }
 
 type SampleRecord struct {
+	DetectedMIME        string        `json:"-"` // Used only when updating the inventory from a verified media header.
 	FileRowID           int64         `json:"-"`
 	FileRevision        int64         `json:"file_revision"`
 	Method              string        `json:"sample_method"`
@@ -671,8 +723,10 @@ func (s *Store) ActivateGeneration(ctx context.Context, genID int64) error {
 
 // --- Roots, Exclusions, Grants, Overrides, Plans ---
 
-func (s *Store) AddRoot(ctx context.Context, rootID, absPath, label, mountID string, actor string) (Root, error) {
-	return s.addRoot(ctx, 0, rootID, absPath, label, mountID, actor, false, "")
+// Commit bootstrap exclusions alongside the root. A failed write must not
+// leave a broader scope active when the daemon next opens this database.
+func (s *Store) AddRoot(ctx context.Context, rootID, absPath, label, mountID string, actor string, exclusions ...string) (Root, error) {
+	return s.addRoot(ctx, 0, rootID, absPath, label, mountID, actor, false, "", exclusions)
 }
 
 // Add the root and its access policy together so a concurrent scheduled
@@ -682,10 +736,10 @@ func (s *Store) AddWatchedRoot(ctx context.Context, expectedRev int64, path, lab
 	if allowContent && !namesOnly {
 		payload = "selected_content"
 	}
-	return s.addRoot(ctx, expectedRev, "", path, label, "", actor, namesOnly, payload)
+	return s.addRoot(ctx, expectedRev, "", path, label, "", actor, namesOnly, payload, nil)
 }
 
-func (s *Store) addRoot(ctx context.Context, expectedRev int64, rootID, absPath, label, mountID, actor string, namesOnly bool, payload string) (Root, error) {
+func (s *Store) addRoot(ctx context.Context, expectedRev int64, rootID, absPath, label, mountID, actor string, namesOnly bool, payload string, exclusions []string) (Root, error) {
 	if err := policy.ValidateRootPath(absPath); err != nil {
 		return Root{}, err
 	}
@@ -730,6 +784,15 @@ func (s *Store) addRoot(ctx context.Context, expectedRev int64, rootID, absPath,
 		`, rootID, canon, label, nullableStr(mountID))
 		if err != nil {
 			return err
+		}
+		for _, path := range exclusions {
+			ex, err := newExclusion(rootID, path)
+			if err != nil {
+				return err
+			}
+			if err := ex.insert(ctx, tx); err != nil {
+				return err
+			}
 		}
 		if namesOnly {
 			if _, err := tx.ExecContext(ctx, `INSERT INTO curation_overrides VALUES (?, '', 'names_only')`, rootID); err != nil {
@@ -872,24 +935,35 @@ func (s *Store) PurgeRemovedRoot(ctx context.Context, rootID string) error {
 	return err
 }
 
-func (s *Store) AddExclusion(ctx context.Context, rootID, relPath, actor string) (RootExclusion, error) {
+func newExclusion(rootID, relPath string) (RootExclusion, error) {
 	relPath = policy.NormalizeRel(relPath)
 	if err := policy.ValidateRelativeSubfolder(relPath); err != nil {
 		return RootExclusion{}, err
 	}
-	ex := RootExclusion{
+	return RootExclusion{
 		ExclusionID:  NewID("ex_"),
 		RootID:       rootID,
 		RelativePath: relPath,
 		CleanupState: "pending",
 		CreatedAt:    NowMs(),
+	}, nil
+}
+
+func (ex RootExclusion) insert(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO root_exclusions(exclusion_id, root_id, relative_path, cleanup_state, created_at)
+		VALUES (?, ?, ?, 'pending', ?)
+	`, ex.ExclusionID, ex.RootID, ex.RelativePath, ex.CreatedAt)
+	return err
+}
+
+func (s *Store) AddExclusion(ctx context.Context, rootID, relPath, actor string) (RootExclusion, error) {
+	ex, err := newExclusion(rootID, relPath)
+	if err != nil {
+		return RootExclusion{}, err
 	}
-	_, err := s.UpdateSettings(ctx, 0, actor, "add_exclusion", ex.ExclusionID, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `
-			INSERT INTO root_exclusions(exclusion_id, root_id, relative_path, cleanup_state, created_at)
-			VALUES (?, ?, ?, 'pending', ?)
-		`, ex.ExclusionID, ex.RootID, ex.RelativePath, ex.CreatedAt)
-		return err
+	_, err = s.UpdateSettings(ctx, 0, actor, "add_exclusion", ex.ExclusionID, func(tx *sql.Tx) error {
+		return ex.insert(ctx, tx)
 	})
 	return ex, err
 }
@@ -1273,7 +1347,7 @@ func caseRename(oldPath, newPath string) (moved, stale bool) {
 }
 
 func (s *Store) UpsertFileInventory(ctx context.Context, rec FileRecord, scanID *int64) (UpsertFileResult, error) {
-	if rec.SizeBytes == 0 {
+	if rec.SizeBytes == 0 || policy.IsTemporaryPath(rec.RelativePath) {
 		_, err := s.DeleteFileByRelPath(ctx, rec.RootID, rec.RelativePath)
 		return UpsertFileResult{}, err
 	}
@@ -1502,13 +1576,18 @@ func (s *Store) savePreview(ctx context.Context, fileRowID, fileRev int64, sampl
 			return ErrRevisionConflict
 		}
 		if analysis != nil {
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM files f
-			    JOIN (`+previewRoutes+`) p ON p.root_id=f.root_id
-			    WHERE f.file_rowid=? AND p.vision_id=?)`, fileRowID, analysis.ProfileRowID).Scan(&valid); err != nil {
-				return err
-			}
-			if !valid || analysis.FileRowID != fileRowID || analysis.FileRevision != fileRev {
+			if analysis.FileRowID != fileRowID || analysis.FileRevision != fileRev {
 				return ErrRevisionConflict
+			}
+			if analysis.ProfileRowID > 0 {
+				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM files f
+				    JOIN (`+previewRoutes+`) p ON p.root_id=f.root_id
+				    WHERE f.file_rowid=? AND p.vision_id=?)`, fileRowID, analysis.ProfileRowID).Scan(&valid); err != nil {
+					return err
+				}
+				if !valid {
+					return ErrRevisionConflict
+				}
 			}
 		}
 	} else {
@@ -1578,6 +1657,14 @@ func (s *Store) savePreview(ctx context.Context, fileRowID, fileRev int64, sampl
 			return err
 		}
 	}
+	if strings.HasPrefix(sample.ExtractorVersion, "media-") {
+		family, _, _ := strings.Cut(sample.DetectedMIME, "/")
+		if family == "video" || family == "audio" || family == "image" {
+			if _, err := tx.ExecContext(ctx, `UPDATE files SET file_family=?,mime_type=? WHERE file_rowid=?`, family, sample.DetectedMIME, fileRowID); err != nil {
+				return err
+			}
+		}
+	}
 	if analysis != nil {
 		if err := saveSummaryTx(ctx, tx, *analysis); err != nil {
 			return err
@@ -1638,6 +1725,12 @@ func saveSummaryTx(ctx context.Context, tx *sql.Tx, sum SummaryRecord) error {
 			genBytes = b
 		}
 	}
+	var profID any
+	if sum.ProfileRowID > 0 {
+		profID = sum.ProfileRowID
+	}
+	// A local metadata refresh may improve facts but must preserve a model
+	// description and its embedding for the same revision.
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO summaries(
 			file_rowid, file_revision, profile_rowid, summary_prompt_version,
@@ -1651,7 +1744,8 @@ func saveSummaryTx(ctx context.Context, tx *sql.Tx, sum SummaryRecord) error {
 			content_summary = excluded.content_summary,
 			generated_json = excluded.generated_json,
 			summary_updated_at = excluded.summary_updated_at
-	`, sum.FileRowID, sum.FileRevision, sum.ProfileRowID, sum.SummaryPromptVersion,
+		WHERE excluded.profile_rowid IS NOT NULL OR summaries.profile_rowid IS NULL
+	`, sum.FileRowID, sum.FileRevision, profID, sum.SummaryPromptVersion,
 		sum.SummaryInputHash, sum.ContentSummary, string(genBytes), NowMs())
 	if err != nil {
 		return err
@@ -1683,17 +1777,64 @@ func upsertFTSTx(ctx context.Context, tx *sql.Tx, fileRowID int64) error {
 	title, _ := facts["title"].(string)
 
 	var termParts []string
-	for _, k := range []string{"author", "artist", "album", "genre"} {
+	for _, k := range []string{"author", "artist", "album_artist", "album", "genre", "composer", "format", "date", "captured_at", "camera_make", "camera_model", "lens_model", "description"} {
 		if v, ok := facts[k].(string); ok && v != "" {
 			termParts = append(termParts, v)
 		}
 	}
-	for _, k := range []string{"headings", "sheet_names"} {
+	for _, k := range []string{"headings", "sheet_names", "languages", "codecs", "subjects"} {
 		if arr, ok := facts[k].([]any); ok {
 			for _, it := range arr {
 				if s, ok := it.(string); ok && s != "" {
 					termParts = append(termParts, s)
 				}
+			}
+		}
+	}
+	// Include common search spellings without changing the original codec IDs.
+	if codecs, ok := facts["codecs"].([]any); ok {
+		for _, c := range codecs {
+			codec, _ := c.(string)
+			switch strings.ToLower(codec) {
+			case "avc1", "avc3", "v_mpeg4/iso/avc", "h264":
+				termParts = append(termParts, "h264")
+			case "hevc", "hvc1", "hev1", "v_mpegh/iso/hevc", "h265":
+				termParts = append(termParts, "hevc h265")
+			case "av01", "v_av1":
+				termParts = append(termParts, "av1")
+			case "mp4a", "a_aac":
+				termParts = append(termParts, "aac")
+			case "a_flac", "flac":
+				termParts = append(termParts, "flac lossless")
+			case "alac", "wavpack", "ape", "pcm", "pcm_float", "dsd", "wmalossless":
+				termParts = append(termParts, "lossless")
+			case "a_opus", "opus":
+				termParts = append(termParts, "opus")
+			case "a_vorbis", "vorbis":
+				termParts = append(termParts, "vorbis")
+			case "a_mpeg/l3", "mp3":
+				termParts = append(termParts, "mp3")
+			case "ac-3", "a_ac3", "ac3":
+				termParts = append(termParts, "ac3 dolby")
+			case "ec-3", "a_eac3", "eac3":
+				termParts = append(termParts, "eac3 dolby")
+			case "a_dts", "dtsc", "dtsh", "dts":
+				termParts = append(termParts, "dts")
+			case "a_truehd", "truehd":
+				termParts = append(termParts, "truehd dolby lossless")
+			}
+		}
+	}
+	if w, ok := facts["width"].(float64); ok {
+		if h, ok := facts["height"].(float64); ok && w > 0 && h > 0 {
+			termParts = append(termParts, fmt.Sprintf("%.0fx%.0f", w, h))
+			switch {
+			case w >= 3840 || h >= 2160:
+				termParts = append(termParts, "4k uhd")
+			case w == 1920 && h == 1080:
+				termParts = append(termParts, "1080p fullhd")
+			case w == 1280 && h == 720:
+				termParts = append(termParts, "720p hd")
 			}
 		}
 	}
@@ -1798,6 +1939,12 @@ func (s *Store) PrepareForStartup(ctx context.Context) error {
 		ORDER BY scan_id DESC LIMIT 1
 	) WHERE mount_identity IS NULL`); err != nil {
 		return err
+	}
+	if err := migrateDocumentPolicy(ctx, tx); err != nil {
+		return fmt.Errorf("upgrade document index: %w", err)
+	}
+	if err := migrateJPEGPreviews(ctx, tx); err != nil {
+		return fmt.Errorf("upgrade JPEG previews: %w", err)
 	}
 	// Older builds cataloged empty placeholders. Foreign keys and the FTS
 	// delete trigger discard the matching jobs, previews and vectors.
@@ -2109,17 +2256,19 @@ func (s *Store) GetFileDetail(ctx context.Context, fileID string, servingGenID *
 	}
 
 	var su SummaryRecord
+	var profID sql.NullInt64
 	var genStr string
 	err = s.db.QueryRowContext(ctx, `
-		SELECT su.file_rowid, su.file_revision, su.profile_rowid, mp.model_id, su.summary_prompt_version,
+		SELECT su.file_rowid, su.file_revision, su.profile_rowid, COALESCE(mp.model_id, 'local-metadata'), su.summary_prompt_version,
 		       su.summary_input_hash, su.content_summary, su.generated_json, su.summary_updated_at
-		FROM summaries su JOIN model_profiles mp ON mp.profile_rowid = su.profile_rowid
+		FROM summaries su LEFT JOIN model_profiles mp ON mp.profile_rowid = su.profile_rowid
 		WHERE su.file_rowid = ? AND su.file_revision = ?
 	`, f.FileRowID, f.FileRevision).Scan(
-		&su.FileRowID, &su.FileRevision, &su.ProfileRowID, &su.SummaryModel, &su.SummaryPromptVersion,
+		&su.FileRowID, &su.FileRevision, &profID, &su.SummaryModel, &su.SummaryPromptVersion,
 		&su.SummaryInputHash, &su.ContentSummary, &genStr, &su.SummaryUpdatedAt,
 	)
 	if err == nil {
+		su.ProfileRowID = profID.Int64
 		su.Generated = map[string]any{}
 		_ = json.Unmarshal([]byte(genStr), &su.Generated)
 		detail.Summary = &su
@@ -2356,14 +2505,29 @@ func (s *Store) LoadVectorCandidates(ctx context.Context, genID, profileID int64
 	return out, rows.Err()
 }
 
+const outsideExclusions = `NOT EXISTS (SELECT 1 FROM root_exclusions x WHERE x.root_id = f.root_id
+	AND cyberdata_subtree(f.relative_path, x.relative_path))`
+
+// A file may have moved, been excluded, or even had its row ID reused between
+// selection and reading its preview. Verify the same file and revision are
+// still visible in the permitted root before returning results.
+func (s *Store) FileVisible(ctx context.Context, file *FileRecord, allowedRoots []string) bool {
+	where, args := buildFilterWhere(SearchFilter{RootID: file.RootID, AllowedRoots: allowedRoots})
+	var visible bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM files f JOIN roots r ON r.root_id = f.root_id
+		WHERE `+where+` AND `+outsideExclusions+`
+		AND f.file_id = ? AND f.file_revision = ? AND f.size_bytes > 0)`,
+		append(args, file.FileID, file.FileRevision)...).Scan(&visible)
+	return err == nil && visible
+}
+
 // Exclusions are applied before pagination, including during cleanup.
 func (s *Store) ListRecentPage(ctx context.Context, filter SearchFilter, limit, offset int) ([]int64, error) {
 	where, args := buildFilterWhere(filter)
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT f.file_rowid FROM files f JOIN roots r ON r.root_id = f.root_id
-		WHERE `+where+`
-			AND NOT EXISTS (SELECT 1 FROM root_exclusions x WHERE x.root_id = f.root_id
-				AND cyberdata_subtree(f.relative_path, x.relative_path))
+		WHERE `+where+` AND `+outsideExclusions+`
 		ORDER BY f.modified_at DESC, f.file_id ASC
 		LIMIT ? OFFSET ?`, append(args, limit, offset)...)
 	if err != nil {
@@ -2381,6 +2545,15 @@ func (s *Store) ListRecentPage(ctx context.Context, filter SearchFilter, limit, 
 	return out, rows.Err()
 }
 
+func rootFilter(roots []string) (string, []any) {
+	ph := make([]string, len(roots))
+	args := make([]any, len(roots))
+	for i, r := range roots {
+		ph[i], args[i] = "?", r
+	}
+	return "f.root_id IN (" + strings.Join(ph, ",") + ")", args
+}
+
 func buildFilterWhere(f SearchFilter) (string, []any) {
 	clauses := []string{
 		"r.enabled = 1",
@@ -2391,12 +2564,9 @@ func buildFilterWhere(f SearchFilter) (string, []any) {
 	}
 	var args []any
 	if len(f.AllowedRoots) > 0 {
-		ph := make([]string, len(f.AllowedRoots))
-		for i, r := range f.AllowedRoots {
-			ph[i] = "?"
-			args = append(args, r)
-		}
-		clauses = append(clauses, "f.root_id IN ("+strings.Join(ph, ",")+")")
+		clause, roots := rootFilter(f.AllowedRoots)
+		clauses = append(clauses, clause)
+		args = roots
 	}
 	if f.RootID != "" {
 		clauses = append(clauses, "f.root_id = ?")
@@ -2516,10 +2686,13 @@ func (s *Store) GetRootStats(ctx context.Context, allowedRoots []string, serving
 
 	var out []RootStats
 	for _, r := range roots {
-		if len(allowSet) > 0 && !allowSet[r.RootID] {
+		if len(allowSet) > 0 && (!allowSet[r.RootID] || !r.Enabled) {
 			continue
 		}
-		exs, _ := s.ListExclusions(ctx, r.RootID)
+		exs, err := s.ListExclusions(ctx, r.RootID)
+		if err != nil {
+			return nil, err
+		}
 		exPaths := make([]string, len(exs))
 		pendingCleanups := 0
 		for i, e := range exs {
@@ -2593,13 +2766,20 @@ func (s *Store) GetRootStats(ctx context.Context, allowedRoots []string, serving
 	return out, nil
 }
 
-func (s *Store) GetQueueStats(ctx context.Context) (QueueStats, error) {
+func (s *Store) GetQueueStats(ctx context.Context, allowedRoots ...string) (QueueStats, error) {
 	qs := QueueStats{ByKindQueued: map[string]int{}, ByError: map[string]int{}}
+	filter := currentJobs
+	var args []any
+	if len(allowedRoots) > 0 {
+		clause, roots := rootFilter(allowedRoots)
+		filter += " AND " + clause
+		args = roots
+	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT j.state, j.kind, COALESCE(j.error_code, ''), COUNT(*), MIN(j.updated_at)
-		`+currentJobs+`
+		`+filter+`
 		AND j.state <> 'superseded'
-		GROUP BY j.state, j.kind, j.error_code`)
+		GROUP BY j.state, j.kind, j.error_code`, args...)
 	if err != nil {
 		return qs, err
 	}
@@ -2742,17 +2922,19 @@ func (s *Store) findUnembeddedFiles(ctx context.Context, genID, embProfileRowID 
 
 func (s *Store) GetSummaryByRowID(ctx context.Context, rowID, fileRev int64) (*SummaryRecord, error) {
 	var su SummaryRecord
+	var profID sql.NullInt64
 	var genStr string
 	err := s.db.QueryRowContext(ctx, `
 		SELECT file_rowid, file_revision, profile_rowid, summary_prompt_version, summary_input_hash, content_summary, generated_json, summary_updated_at
 		FROM summaries WHERE file_rowid = ? AND file_revision = ?
-	`, rowID, fileRev).Scan(&su.FileRowID, &su.FileRevision, &su.ProfileRowID, &su.SummaryPromptVersion, &su.SummaryInputHash, &su.ContentSummary, &genStr, &su.SummaryUpdatedAt)
+	`, rowID, fileRev).Scan(&su.FileRowID, &su.FileRevision, &profID, &su.SummaryPromptVersion, &su.SummaryInputHash, &su.ContentSummary, &genStr, &su.SummaryUpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
+	su.ProfileRowID = profID.Int64
 	return &su, nil
 }
 

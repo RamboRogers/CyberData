@@ -1,13 +1,42 @@
 # Copyright 2026 Matthew Rogers
 # SPDX-License-Identifier: Apache-2.0
 
+# Local dashboard. Remote listeners are off until explicitly enabled.
+# See REMOTE_MCP.md for first-time certificate trust and agent setup.
 listen: 127.0.0.1:8766
+
+# For a headless server, replace 127.0.0.1 below with the NAS interface IP.
+# Set a dedicated administrator key in the service environment before startup.
+remote_admin:
+  enabled: false
+  listen: 127.0.0.1:8768
+  tls_mode: auto
+  auth_token_env: CYBERDATA_ADMIN_KEY
+  keep_local_dashboard: false
+
+http_mcp:
+  enabled: false
+  listen: 127.0.0.1:8767
+  tls_mode: auto
+  # Create scoped keys in Remote access. Zero keys means no agent access.
+  managed_keys: true
+  # Optional static agent key, distinct from the administrator key.
+  # auth_token_env: CYBERDATA_MCP_KEY
+  # allowed_roots: [documents]
+
+# Each listener also accepts tls_mode: custom with tls_cert_file, tls_key_file
+# and an optional server_name. Only MCP accepts loopback or vpn_http.
+# vpn_http requires a specific private or CGNAT IP and an encrypted VPN.
 scan:
   daily_at: "03:00"
   timezone: America/New_York
 sampling:
+  # Optional trusted local decoder for permitted video and HEIC/HEIF/AVIF previews.
+  # ffmpeg_path: /usr/bin/ffmpeg
   max_text_tokens: 2048
   max_source_bytes: 8388608
+  # Total for selected JPEG previews, including the initial metadata read.
+  max_jpeg_source_bytes: 33554432
   max_pdf_pages: 3
   retain_samples: true
 roots:

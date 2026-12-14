@@ -29,7 +29,7 @@ The aim is to reduce indexing time and improve citation accuracy by giving the a
 
 ## Key Talking Points
 
-* **Bounded Upfront Work** — CyberData caps the work spent previewing each file. The defaults are an 8 MiB read budget per attempt, an estimated 2,048 text tokens and three opening PDF pages. A 4,000-page PDF has the same preview budget as a four-page PDF.
+* **Bounded Upfront Work** — CyberData caps the work spent previewing each file. The defaults are an 8 MiB read budget per attempt (32 MiB for selected JPEG previews), an estimated 2,048 text tokens and three opening PDF pages. A 4,000-page PDF has the same preview budget as a four-page PDF.
 * **Two Vector Fields Per Embedding Index** — CyberData stores filename and summary vectors alongside SQLite FTS5 lexical search. Each selected embedding fallback maintains its own index in the same local database.
 * **Live Source Verification** — Once CyberData locates a document, the agent can run literal searches (`find_in_file`) and targeted reads (`read_file`) in native units such as pages, rows, slides, blocks or lines.
 * **Revision-Pinned Citations:** Every agent read is bound to a `file_id` and live `file_revision`. If a file changes on disk before the agent quotes it, CyberData detects the revision mismatch and requires re-inspection—preventing answers built on stale cached excerpts.
@@ -60,7 +60,7 @@ PHASE 1: BOUNDED FRONT-END INDEXING (Local SQLite)
 │ Approved Folders                                                        │
 │   └─► 1. Metadata & Filename Inventory (instant local search)           │
 │   └─► 2. Folder-Level Curation (choose files for AI summaries)          │
-│   └─► 3. Preview defaults (8 MiB, ~2,048 tokens, 3 PDF pages)           │
+│   └─► 3. Preview defaults (8 MiB, 32 MiB for JPEGs, 3 PDF pages)       │
 │   └─► 4. Two vector fields per embedding index + SQLite FTS5            │
 └───────────────────────────────────┬─────────────────────────────────────┘
                                     │
@@ -100,7 +100,7 @@ A curator recommendation can guide extra labeling. Local preview extraction can 
 
 When a file is selected for content preview, CyberData executes extraction inside a disposable, deadline-bounded helper process using a metered seekable reader that enforces strict per-file resource ceilings across all reads and random seeks:
 
-* **Source read budget** — By default, each preview attempt may read up to **8 MiB** in aggregate.
+* **Source read budget** — By default, each preview attempt may read up to **8 MiB** in aggregate. Selected JPEGs have a separate **32 MiB** allowance that includes the initial metadata read.
 * **Text budget** — The default target is **2,048 estimated tokens** across the extracted preview.
 * **PDF Preview Ceiling:** Maximum **3 opening pages** by default, rendered via embedded PDFium compiled to WebAssembly (`wazero`) with no host filesystem path access, no network access, and a 256 MiB linear memory ceiling. CyberData uses the embedded text layer whenever present and can send downscaled page images (≤ 1,280 px long edge, ≤ 2 MiB JPEG) to an authorized vision-language model (VLM) for sparse or scanned pages. A rejected image can be resubmitted once with adjusted dimensions. An authorized fallback may retry the document.
 * **Structured Office formats** — Bounded ZIP/XML readers extract opening blocks from DOCX, sheet names and up to 16 rows with 32 nonempty cells each from the first XLSX sheet, and opening slides from PPTX. CyberData does not evaluate formulas or execute macros.
@@ -139,7 +139,7 @@ The table compares a common chunk-based design with CyberData’s retrieval work
 
 | Dimension | Traditional Brute-Force RAG | CyberData (*Index to Locate, Read to Verify*) |
 | :--- | :--- | :--- |
-| **Front-End Processing** | Parses, chunks, and embeds each page up front | Defaults to 8 MiB per preview attempt, ~2,048 text tokens and 3 opening PDF pages |
+| **Front-End Processing** | Parses, chunks, and embeds each page up front | Defaults to 8 MiB per preview attempt (32 MiB for selected JPEGs), ~2,048 text tokens and 3 opening PDF pages |
 | **Vector Footprint** | Hundreds to thousands of overlapping chunk vectors per file | **Maximum 2 vectors per file per embedding generation** (filename + summary) in local SQLite |
 | **Vector Math & Ranking** | Approximate nearest neighbor (ANN) over noisy chunk pools | **Exact cosine similarity** + SQLite FTS5 fused via vector-first RRF |
 | **Buried Details** | Relies on a buried detail surviving arbitrary chunk splits and top-$K$ cutoffs | Locates the document once, then runs exact live `find_in_file` within supported source ranges |

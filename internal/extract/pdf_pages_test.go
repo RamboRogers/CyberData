@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/RamboRogers/cyberdata/internal/store"
+	"github.com/RamboRogers/cyberdata/v2/internal/store"
 )
 
 func TestNativePDFProvenanceAndBoundaries(t *testing.T) {

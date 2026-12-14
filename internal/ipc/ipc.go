@@ -13,7 +13,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/RamboRogers/cyberdata/internal/service"
+	"github.com/RamboRogers/cyberdata/v2/internal/service"
 )
 
 // Server exposes the running daemon's shared service over an owner-only local endpoint

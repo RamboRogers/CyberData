@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/RamboRogers/cyberdata/internal/extract"
-	"github.com/RamboRogers/cyberdata/internal/store"
+	"github.com/RamboRogers/cyberdata/v2/internal/extract"
+	"github.com/RamboRogers/cyberdata/v2/internal/store"
 )
 
 func addSummarizer(t *testing.T, e *Engine, name, server, placement string, vision, content bool) int64 {

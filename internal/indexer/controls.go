@@ -8,7 +8,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/RamboRogers/cyberdata/internal/store"
+	"github.com/RamboRogers/cyberdata/v2/internal/store"
 )
 
 var (

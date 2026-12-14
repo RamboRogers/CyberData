@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/RamboRogers/cyberdata/internal/store"
+	"github.com/RamboRogers/cyberdata/v2/internal/store"
 )
 
 func TestSharedImageSlotsAndLiveAuthorization(t *testing.T) {

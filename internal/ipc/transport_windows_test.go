@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/RamboRogers/cyberdata/internal/config"
+	"github.com/RamboRogers/cyberdata/v2/internal/config"
 	"golang.org/x/sys/windows"
 )
 

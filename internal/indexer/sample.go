@@ -13,12 +13,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"time"
 
-	"github.com/RamboRogers/cyberdata/internal/extract"
-	"github.com/RamboRogers/cyberdata/internal/policy"
-	"github.com/RamboRogers/cyberdata/internal/store"
+	"github.com/RamboRogers/cyberdata/v2/internal/extract"
+	"github.com/RamboRogers/cyberdata/v2/internal/policy"
+	"github.com/RamboRogers/cyberdata/v2/internal/store"
 )
 
 // A goroutine deadline cannot interrupt a blocked open or stop a runaway
@@ -137,7 +136,7 @@ func RunSampleHelper(in io.Reader, out io.Writer) error {
 
 func (req sampleRequest) sample() sampleResponse {
 	name := filepath.Base(req.RelativePath)
-	if policy.CheckFileSafety(name, req.RelativePath) != nil {
+	if policy.IsTemporaryPath(req.RelativePath) || policy.CheckFileSafety(name, req.RelativePath) != nil {
 		return sampleResponse{Code: "unsafe_file"}
 	}
 	fp, info, err := policy.SafeOpenFile(req.Root, req.RelativePath)
@@ -203,11 +202,16 @@ func sampleIsolated(ctx context.Context, req sampleRequest) sampleResponse {
 		return sampleResponse{Code: "helper_request"}
 	}
 	limit := 6 * time.Second
-	switch strings.ToLower(filepath.Ext(req.RelativePath)) {
-	case ".pdf", ".eps", ".ps", ".ai":
+	switch policy.ReaderExtension(filepath.Ext(req.RelativePath)) {
+	case "pdf", "eps", "ps", "ai":
 		limit = 55 * time.Second // includes a cold WASM compile on a new machine
-	case ".jpg", ".jpeg", ".png", ".tiff", ".tif", ".gif", ".webp", ".psd", ".bmp", ".pptx", ".docx", ".pages", ".numbers", ".key":
+	case "jpg", "jpeg", "png", "tiff", "tif", "gif", "webp", "psd", "bmp",
+		"dng", "cr2", "cr3", "nef", "arw", "orf", "rw2", "raf", "pef", "srw",
+		"pptx", "docx", "pages", "numbers", "key":
 		limit = 24 * time.Second
+	}
+	if req.Budget.FFmpegPath != "" {
+		limit = 15 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()

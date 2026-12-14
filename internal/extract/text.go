@@ -13,7 +13,7 @@ import (
 	"net/mail"
 	"strings"
 
-	"github.com/RamboRogers/cyberdata/internal/store"
+	"github.com/RamboRogers/cyberdata/v2/internal/store"
 	"golang.org/x/net/html"
 )
 

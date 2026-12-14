@@ -1,4 +1,4 @@
-module github.com/RamboRogers/cyberdata
+module github.com/RamboRogers/cyberdata/v2
 
 go 1.27.5
 

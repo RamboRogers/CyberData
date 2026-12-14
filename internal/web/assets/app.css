@@ -1373,7 +1373,8 @@ mark { color: var(--accent); background: var(--accent-tint); }
   border-bottom: 2px solid transparent;
   cursor: pointer;
 }
-.tab-btn:hover { color: var(--text-primary); }
+.tab-btn:disabled { color: var(--text-muted); opacity: .55; cursor: default; }
+.tab-btn:hover:not(:disabled) { color: var(--text-primary); }
 .tab-btn.active {
   color: var(--accent);
   border-bottom-color: var(--accent);

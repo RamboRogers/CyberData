@@ -12,12 +12,12 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/RamboRogers/cyberdata/internal/store"
+	"github.com/RamboRogers/cyberdata/v2/internal/store"
 )
 
 // A draw.io page can contain mxGraphModel XML directly or a base64-encoded,
 // raw DEFLATE stream of URL-escaped XML. Never resolve hyperlinks or styles.
-func sampleDiagram(mr *MeteredReaderAt, ext string, sniff []byte) (*Result, error) {
+func sampleDrawIO(mr *MeteredReaderAt, sniff []byte) (*Result, error) {
 	raw, cut, err := otherPrefix(mr, sniff, 2<<20)
 	if err != nil {
 		return nil, err
@@ -36,13 +36,11 @@ func sampleDiagram(mr *MeteredReaderAt, ext string, sniff []byte) (*Result, erro
 		}
 	}
 	remaining := int64(2 << 20)
-	svg := ext == "svg"
 	var parse func(io.Reader, bool) error
 	parse = func(input io.Reader, inner bool) error {
 		dec := xml.NewDecoder(input)
 		var compressed strings.Builder
 		inDiagram := false
-		textDepth := 0
 		for len(labels) < 128 {
 			token, err := dec.Token()
 			if err == io.EOF {
@@ -61,8 +59,6 @@ func sampleDiagram(mr *MeteredReaderAt, ext string, sniff []byte) (*Result, erro
 					if err := dec.Skip(); err != nil {
 						return ErrUnsupportedFile
 					}
-				case "text", "title", "desc":
-					textDepth++
 				case "diagram":
 					if inner || inDiagram {
 						return ErrUnsupportedFile
@@ -82,15 +78,11 @@ func sampleDiagram(mr *MeteredReaderAt, ext string, sniff []byte) (*Result, erro
 					}
 				}
 			case xml.CharData:
-				if svg && textDepth > 0 {
-					add(string(t))
-				} else if inDiagram {
+				if inDiagram {
 					compressed.Write(t)
 				}
 			case xml.EndElement:
 				switch t.Name.Local {
-				case "text", "title", "desc":
-					textDepth--
 				case "diagram":
 					inDiagram = false
 					payload := strings.TrimSpace(compressed.String())
@@ -129,11 +121,7 @@ func sampleDiagram(mr *MeteredReaderAt, ext string, sniff []byte) (*Result, erro
 		}
 		return nil, ErrUnsupportedFile
 	}
-	mime := "application/xml"
-	if svg {
-		mime = "image/svg+xml"
-	}
-	return &Result{Method: ext + "_labels", Text: strings.Join(labels, "\n"), MimeType: mime, Truncated: cut || len(labels) == 128,
+	return &Result{Method: "drawio_labels", Text: strings.Join(labels, "\n"), MimeType: "application/xml", Truncated: cut || len(labels) == 128,
 		Ranges: []store.SampleRange{{Kind: "labels", Start: 1, End: len(labels)}},
 	}, nil
 }

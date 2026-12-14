@@ -1,0 +1,114 @@
+/* Copyright 2026 Matthew Rogers */
+/* SPDX-License-Identifier: Apache-2.0 */
+#admin-strip, .access-url, .access-trust, .access-row, .access-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+#admin-strip {
+  justify-content: space-between;
+  border-bottom: 1px solid var(--border-subtle);
+  padding: 0 0 14px;
+  margin-bottom: 22px;
+  color: var(--text-secondary);
+  font-size: .84rem;
+}
+#admin-host { color: var(--accent); margin-left: 6px; overflow-wrap: anywhere; }
+#sign-out, #access-copy-url { flex: none; }
+#view-access .panel { min-width: 0; }
+#view-access code, #access-guide code, #access-issued code {
+  font: .81rem/1.6 var(--font-mono);
+  overflow-wrap: anywhere;
+}
+#view-access .panel-note { margin: 9px 0 0; }
+#view-access .warn-text, #access-guide .warn-text { color: var(--warn); }
+#view-access a.btn { text-decoration: none; }
+.access-listeners {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0,1fr));
+  gap: 16px;
+}
+.access-url { flex-wrap: wrap; gap: 4px 14px; }
+.access-url code { user-select: all; }
+.access-trust { justify-content: space-between; }
+.access-trust summary { color: var(--text-secondary); font-size: .83rem; margin-top: 9px; cursor: pointer; }
+#access-fingerprint { display: block; margin-top: 5px; user-select: all; }
+#access-keys .panel-head { margin-bottom: 0; }
+#access-count { margin-left: 4px; font-weight: 500; }
+#access-key-list:not(:empty) { margin-top: 18px; }
+.access-row {
+  border-top: 1px solid var(--border-subtle);
+  padding: 15px 0;
+  font-size: .93rem;
+  display: grid;
+  grid-template-columns: minmax(100px,1fr) minmax(120px,1.6fr) auto;
+}
+.access-row:last-child { padding-bottom: 0; }
+.access-row strong, .access-row small, #access-options small { display: block; overflow-wrap: anywhere; }
+.access-row small, #access-options small {
+  margin-top: 3px;
+  color: var(--text-muted);
+  font-size: .79rem;
+}
+.access-scope { display: flex; flex-wrap: wrap; gap: 6px; }
+.access-scope span {
+  padding: 3px 8px;
+  font-size: .82rem;
+  border-radius: 5px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.access-actions { flex-wrap: wrap; justify-content: end; color: var(--text-muted); font-size: .81rem; }
+.access-actions button { min-height: 32px; }
+.access-actions button:last-child { color: var(--danger); }
+#access-add-folder, #access-client .code-box { margin-top: 14px; }
+#access-client .access-test { margin: 12px 0 9px; }
+#access-editor .panel-note, #access-guide .panel-note, #access-issued .panel-note { margin: 0; }
+#access-folders { margin: 0; padding: 0; border: 0; min-width: 0; }
+#access-folders legend { font-size: .89rem; font-weight: 600; margin-bottom: 8px; padding: 0; }
+#access-options {
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  max-height: min(310px,38dvh);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-canvas);
+  font-size: .9rem;
+}
+#access-options label { display:flex; align-items:center; gap:12px; padding:10px 12px; cursor:pointer; }
+#access-options label + label { border-top: 1px solid var(--border-subtle); }
+#access-options label:has(:checked) { background:var(--accent-tint); }
+#access-options label:hover { background:var(--bg-hover); }
+#access-options input { flex:none; accent-color:var(--accent); width:17px; height:17px; }
+#access-options span { min-width:0; overflow-wrap:anywhere; }
+#access-options small { font-family:var(--font-mono); }
+#access-secret { user-select:all; }
+#access-issued .code-box, #access-guide .code-box { flex:none; }
+#access-editor-error { margin:0; }
+@media (min-width:961px) {
+  .nav-rail { overflow-y:auto; }
+  .workspace { min-width:0; }
+}
+@media (max-width:1100px) {
+  .access-row { grid-template-columns: minmax(100px,1fr) minmax(120px,1.6fr); }
+  .access-actions { grid-column:1/-1; justify-content:start; gap:20px; }
+}
+@media (max-width:700px) {
+  .access-listeners { grid-template-columns: minmax(0,1fr); gap:0; }
+  .access-trust { flex-direction:column; align-items:start; }
+  .access-row { grid-template-columns:minmax(0,1fr); gap:8px; }
+  .access-actions button { min-height:38px; }
+  #admin-strip { margin-bottom:16px; }
+  #view-access .view-header { flex-direction:column; }
+  .nav-links:not(:has(.nav-item.hidden)) [data-view=system] { grid-column:1/-1; }
+  .nav-item[data-view=access] svg { display:none; }
+}
+
+#folder-ids { margin-top:14px; }
+#folder-ids summary { cursor:pointer; color:var(--text-secondary); }
+#folder-ids-list span { overflow-wrap:anywhere; }
+#folder-ids-list code { user-select:all; }
+#folder-ids-list span:last-child { flex:none; }

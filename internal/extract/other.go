@@ -15,15 +15,49 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
-	"github.com/RamboRogers/cyberdata/internal/policy"
-	"github.com/RamboRogers/cyberdata/internal/store"
+	"github.com/RamboRogers/cyberdata/v2/internal/policy"
+	"github.com/RamboRogers/cyberdata/v2/internal/store"
 )
+
+func isExpandedMediaSignature(ext string, sniff []byte) bool {
+	if len(sniff) < 4 {
+		return false
+	}
+	switch {
+	case bytes.HasPrefix(sniff, []byte("fLaC")):
+		return true
+	case bytes.HasPrefix(sniff, []byte("OggS")):
+		return true
+	case len(sniff) >= 12 && (string(sniff[:4]) == "RIFF" || string(sniff[:4]) == "RF64") &&
+		(string(sniff[8:12]) == "WAVE" || string(sniff[8:12]) == "AVI "):
+		return true
+	case len(sniff) >= 12 && string(sniff[:4]) == "FORM" && (string(sniff[8:12]) == "AIFF" || string(sniff[8:12]) == "AIFC"):
+		return true
+	case len(sniff) >= 16 && bytes.Equal(sniff[:16], asfHeaderGUID):
+		return true
+	case string(sniff[:4]) == "caff":
+		return true
+	case string(sniff[:4]) == "wvpk" || string(sniff[:4]) == "MAC " || string(sniff[:4]) == "DSD ":
+		return true
+	case len(sniff) >= 16 && string(sniff[:4]) == "FRM8" && string(sniff[12:16]) == "DSD ":
+		return true
+	case string(sniff[:4]) == "MPCK" || string(sniff[:3]) == "MP+":
+		return true
+	case len(sniff) >= 13 && string(sniff[:3]) == "FLV" && sniff[3] == 1:
+		return true
+	case bytes.HasPrefix(sniff, []byte{0x00, 0x00, 0x01, 0xba}):
+		return true
+	case isMP3Signature(ext, sniff):
+		return true
+	}
+	stride, _ := mpegTSPacketLayout(sniff)
+	return stride > 0
+}
 
 func preferOther(ext string, sniff []byte) bool {
 	return ext == "drawio" || ext == "svg" || ext == "thmx" ||
 		bytes.HasPrefix(sniff, []byte("PK\x03\x04")) || bytes.HasPrefix(sniff, []byte("PK\x05\x06")) ||
 		bytes.HasPrefix(sniff, []byte("7z\xbc\xaf\x27\x1c")) ||
-		len(sniff) >= 12 && string(sniff[4:8]) == "ftyp" ||
 		bytes.HasPrefix(sniff, []byte("\xff\xfe")) || bytes.HasPrefix(sniff, []byte("\xfe\xff"))
 }
 
@@ -40,10 +74,45 @@ func sampleOther(mr *MeteredReaderAt, ext string, sniff []byte, _ Budget) (*Resu
 			return sampleTheme(mr)
 		}
 		return sampleZIPDirectory(mr)
-	case len(sniff) >= 12 && string(sniff[4:8]) == "ftyp":
+	case movieSignature(ext, sniff):
 		return sampleMP4(mr)
-	case ext == "drawio", ext == "svg":
-		return sampleDiagram(mr, ext, sniff)
+	case bytes.HasPrefix(sniff, []byte("\x1a\x45\xdf\xa3")):
+		return sampleMatroska(mr)
+	case bytes.HasPrefix(sniff, []byte("fLaC")):
+		return sampleFLAC(mr, sniff)
+	case bytes.HasPrefix(sniff, []byte("OggS")):
+		return sampleOgg(mr)
+	case len(sniff) >= 12 && (string(sniff[:4]) == "RIFF" || string(sniff[:4]) == "RF64") &&
+		(string(sniff[8:12]) == "WAVE" || string(sniff[8:12]) == "AVI "):
+		return sampleRIFF(mr, sniff)
+	case len(sniff) >= 12 && string(sniff[:4]) == "FORM" && (string(sniff[8:12]) == "AIFF" || string(sniff[8:12]) == "AIFC"):
+		return sampleAIFF(mr, sniff)
+	case len(sniff) >= 16 && bytes.Equal(sniff[:16], asfHeaderGUID):
+		return sampleASF(mr, sniff)
+	case len(sniff) >= 4 && string(sniff[:4]) == "caff":
+		return sampleCAF(mr, sniff)
+	case len(sniff) >= 4 && string(sniff[:4]) == "wvpk":
+		return sampleWavPack(mr, sniff)
+	case len(sniff) >= 4 && string(sniff[:4]) == "MAC ":
+		return sampleAPE(mr, sniff)
+	case len(sniff) >= 4 && string(sniff[:4]) == "DSD ":
+		return sampleDSF(mr, sniff)
+	case len(sniff) >= 16 && string(sniff[:4]) == "FRM8" && string(sniff[12:16]) == "DSD ":
+		return sampleDFF(mr, sniff)
+	case len(sniff) >= 4 && (string(sniff[:4]) == "MPCK" || string(sniff[:3]) == "MP+"):
+		return sampleMusepack(mr, sniff)
+	case len(sniff) >= 13 && string(sniff[:3]) == "FLV" && sniff[3] == 1:
+		return sampleFLV(mr, sniff)
+	case bytes.HasPrefix(sniff, []byte{0x00, 0x00, 0x01, 0xba}):
+		return sampleMPEGPS(mr, sniff)
+	case isMP3Signature(ext, sniff):
+		return sampleMP3(mr, sniff)
+	case func() bool { s, _ := mpegTSPacketLayout(sniff); return s > 0 }():
+		return sampleMPEGTS(mr, sniff)
+	case ext == "svg":
+		return sampleSVG(mr, sniff)
+	case ext == "drawio":
+		return sampleDrawIO(mr, sniff)
 	case bytes.HasPrefix(sniff, []byte("\xff\xfe")), bytes.HasPrefix(sniff, []byte("\xfe\xff")):
 		return sampleUTF16(mr, sniff)
 	case bytes.HasPrefix(sniff, []byte("SQLite format 3\x00")) && len(sniff) >= 100:

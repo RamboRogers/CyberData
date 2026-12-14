@@ -6,9 +6,9 @@ package web
 import (
 	"encoding/json"
 	"errors"
-	"github.com/RamboRogers/cyberdata/internal/extract"
-	"github.com/RamboRogers/cyberdata/internal/service"
-	"github.com/RamboRogers/cyberdata/internal/store"
+	"github.com/RamboRogers/cyberdata/v2/internal/extract"
+	"github.com/RamboRogers/cyberdata/v2/internal/service"
+	"github.com/RamboRogers/cyberdata/v2/internal/store"
 	"io"
 	"net/http"
 )

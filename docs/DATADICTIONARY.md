@@ -32,7 +32,7 @@ The index is a derived catalog, not a copy of the filesystem. A file may be sear
 | `scan_runs` | One run per root and trigger (`startup`, `scheduled`, `manual`, `recovery`). Records the observed mount identity, outcome, and counts. Only `complete` runs against a verified root may reconcile deletions. |
 | `files` | Current inventory; public ID and revision, unique `(root_id, relative_path)`, canonical host `absolute_path`, `filename`, extension without dot, `mime_type`, `file_family`, size, freshness, state, and extracted type-specific facts. Filename and relative path keep original spelling. |
 | `samples` | At most one retained sample record per current file revision: method, structured ranges, tokens and whether estimated, actual source bytes read, truncation, extractor version, and sample fingerprint. `sample_text` is optional and off by default. |
-| `summaries` | At most one current model-generated description per sample, with optional keywords/topics/entities, immutable profile provenance, prompt version, input fingerprint, and update time. Replaced atomically on successful refresh. |
+| `summaries` | At most one current description per sample, with optional keywords, topics and entities, prompt version, input fingerprint and update time. AI summaries retain their model profile. Local media summaries use a null profile and the `media-metadata-v1` recipe. Replaced atomically on successful refresh. |
 | `model_profiles` | Versioned summarizer and embedding settings with model ID, optional provider revision, endpoint, capabilities and approval state. An API key reference names a service environment variable. Deletion clears approval, endpoint and options while preserving identity for summary attribution. |
 | `settings` | Singleton record with `config_revision`, schedule, pause flag and primary IDs for both roles. A null primary disables that role. |
 | `model_fallbacks` | One row per fallback with a positive priority within its role. Priority 1 is the first fallback. |
@@ -232,7 +232,7 @@ CREATE VIEW model_routes AS
 CREATE TABLE summaries (
     file_rowid INTEGER PRIMARY KEY,
     file_revision INTEGER NOT NULL,
-    profile_rowid INTEGER NOT NULL REFERENCES model_profiles,
+    profile_rowid INTEGER REFERENCES model_profiles,
     summary_prompt_version TEXT NOT NULL,
     summary_input_hash TEXT NOT NULL,
     content_summary TEXT NOT NULL CHECK (length(content_summary) > 0),

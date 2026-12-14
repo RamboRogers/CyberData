@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/RamboRogers/cyberdata/internal/store"
+	"github.com/RamboRogers/cyberdata/v2/internal/store"
 )
 
 // Only local text and numeric status codes may cross the provider boundary.

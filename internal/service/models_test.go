@@ -16,10 +16,10 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/RamboRogers/cyberdata/internal/config"
-	"github.com/RamboRogers/cyberdata/internal/indexer"
-	"github.com/RamboRogers/cyberdata/internal/models"
-	"github.com/RamboRogers/cyberdata/internal/store"
+	"github.com/RamboRogers/cyberdata/v2/internal/config"
+	"github.com/RamboRogers/cyberdata/v2/internal/indexer"
+	"github.com/RamboRogers/cyberdata/v2/internal/models"
+	"github.com/RamboRogers/cyberdata/v2/internal/store"
 )
 
 func TestModelBootstrapAndRestart(t *testing.T) {
@@ -199,6 +199,13 @@ func TestSemanticFallbackUsesOnlyItsOwnGeneration(t *testing.T) {
 			t.Fatalf("models called %v, want %v", got, want)
 		}
 	}
+	// A client-supplied root outside the allowed set must not even send a
+	// semantic query to a model with vectors only in that root.
+	restricted, err := s.SearchFiles(ctx, SearchRequest{Query: "alpha", RootID: "r", AllowedRoots: []string{"other"}})
+	if err != nil || restricted.TotalCandidates != 0 || len(restricted.Results) != 0 {
+		t.Fatalf("unexpected scoped result: %+v, err %v", restricted, err)
+	}
+	expect()
 	req := SearchRequest{Query: "alpha", Mode: "semantic", Limit: 1}
 	page, err := s.SearchFiles(ctx, req)
 	if err != nil || len(page.Results) != 1 || page.Results[0].Filename != "bravo.txt" || *page.Results[0].EmbeddingGeneration != generations[2] ||

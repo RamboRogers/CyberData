@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<!-- Copyright 2026 Matthew Rogers -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#090c0a">
+  <title>Administrator sign-in · CyberData</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/login.css">
+  <script src="/login.js" defer></script>
+</head>
+<body>
+  <main>
+    <header><img src="/icon.svg" width="32" height="32" alt="">CyberData</header>
+    <form id="login" method="post" action="/api/login">
+      <h1>Administrator sign-in</h1>
+      <div class="host">
+        <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" fill="none" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></svg>
+        <span id="host"></span>
+      </div>
+      <p id="notice" role="status" hidden></p>
+      <label for="admin-key">Administrator key</label>
+      <div class="credential">
+        <input type="password" autocomplete="current-password" required autofocus id="admin-key" aria-describedby="hint" maxlength="1024" spellcheck="false" autocapitalize="off">
+        <button type="button" id="toggle" aria-controls="admin-key" aria-pressed="false">Show</button>
+      </div>
+      <p id="hint">Use the admin key configured on this server. MCP keys only work with agents.</p>
+      <p id="error" role="alert" hidden></p>
+      <button id="submit" type="submit" disabled>Sign in</button>
+      <noscript>Enable JavaScript to sign in.</noscript>
+    </form>
+    <footer>Remote administration <span>·</span> HTTPS</footer>
+  </main>
+</body>
+</html>

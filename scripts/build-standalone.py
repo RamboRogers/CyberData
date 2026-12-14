@@ -20,6 +20,7 @@ FILES = (
     "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "licenses/GO-NOTICES.txt",
     "licenses/PDFIUM-NOTICES.txt", "licenses/JetBrainsMono-OFL.txt",
     "licenses/SpaceGrotesk-OFL.txt", "docs/demo/Roof Replacement 2024.pdf",
+    "docs/REMOTE_MCP.md", "docs/MEDIA.md", "docs/cyberdata.example.yaml",
 )
 
 
@@ -67,7 +68,8 @@ if __name__ == "__main__":
             shutil.unpack_archive(archive, tmp)
             exe = "cyberdata.exe" if host[0] == "windows" else "cyberdata"
             binary = Path(tmp) / f"CyberData-{host[0]}-{host[1]}" / exe
-            subprocess.run([sys.executable, ROOT / "scripts/test-service.py", binary], check=True)
+            for check in ("test-service.py", "test-remote.py"):
+                subprocess.run([sys.executable, ROOT / "scripts" / check, binary], check=True)
         sums = Path(tmp) / "SHA256SUMS"
         sums.write_bytes("".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n"
                                  for p in archives).encode())

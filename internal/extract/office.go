@@ -17,7 +17,7 @@ import (
 	"unicode"
 	"unicode/utf16"
 
-	"github.com/RamboRogers/cyberdata/internal/store"
+	"github.com/RamboRogers/cyberdata/v2/internal/store"
 )
 
 const (
@@ -178,6 +178,7 @@ func officeJPEG(zr *officeZIP, part string, b Budget) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	b.ImageMetadataOnly = false // A nested office preview is already a selected image.
 	image, err := sampleImage(NewMeteredReaderAt(bytes.NewReader(data), int64(len(data)), maxZIPDecompBytes), "", b)
 	if err != nil {
 		return nil, err
@@ -918,22 +919,41 @@ func extractODFBlocks(mr *MeteredReaderAt) ([]string, error) {
 	dec := xml.NewDecoder(bytes.NewReader(data))
 	var blocks []string
 	var cur strings.Builder
+	// Drawings and templates may include scripts or base64 images between
+	// paragraphs. Only collect text inside a heading or paragraph, including
+	// spans in shapes, slides and table cells.
+	inText := false
 	for {
 		tok, err := dec.Token()
 		if err != nil {
 			break
 		}
 		switch t := tok.(type) {
+		case xml.StartElement:
+			switch t.Name.Local {
+			case "binary-data", "scripts", "script", "automatic-styles":
+				if err := dec.Skip(); err != nil {
+					return blocks, nil
+				}
+			case "p", "h":
+				inText = true
+			case "s", "tab", "line-break":
+				if inText {
+					cur.WriteByte(' ')
+				}
+			}
 		case xml.EndElement:
-			if t.Name.Local == "p" || t.Name.Local == "h" || t.Name.Local == "table-row" {
-				s := strings.TrimSpace(cur.String())
-				if s != "" {
+			if t.Name.Local == "p" || t.Name.Local == "h" {
+				if s := strings.TrimSpace(cur.String()); s != "" {
 					blocks = append(blocks, s)
 				}
 				cur.Reset()
+				inText = false
 			}
 		case xml.CharData:
-			cur.Write(t)
+			if inText {
+				cur.Write(t)
+			}
 		}
 	}
 	return blocks, nil

@@ -204,7 +204,7 @@ CREATE VIEW IF NOT EXISTS model_routes AS
 CREATE TABLE IF NOT EXISTS summaries (
     file_rowid INTEGER PRIMARY KEY,
     file_revision INTEGER NOT NULL,
-    profile_rowid INTEGER NOT NULL REFERENCES model_profiles,
+    profile_rowid INTEGER REFERENCES model_profiles,
     summary_prompt_version TEXT NOT NULL,
     summary_input_hash TEXT NOT NULL,
     content_summary TEXT NOT NULL CHECK (length(content_summary) > 0),

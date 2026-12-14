@@ -5,6 +5,7 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	_ "time/tzdata" // Include IANA schedules even without a system time zone database.
@@ -13,21 +14,76 @@ import (
 )
 
 type Config struct {
-	Listen     string         `yaml:"listen"`
-	StateDir   string         `yaml:"state_dir"`
-	SocketPath string         `yaml:"socket_path"`
-	HTTPMCP    HTTPMCPConfig  `yaml:"http_mcp"`
-	Roots      []RootConfig   `yaml:"roots"`
-	Scan       ScanConfig     `yaml:"scan"`
-	Sampling   SamplingConfig `yaml:"sampling"`
-	Models     ModelsConfig   `yaml:"models"`
+	Listen      string            `yaml:"listen"`
+	StateDir    string            `yaml:"state_dir"`
+	SocketPath  string            `yaml:"socket_path"`
+	HTTPMCP     HTTPMCPConfig     `yaml:"http_mcp"`
+	RemoteAdmin RemoteAdminConfig `yaml:"remote_admin"`
+	Roots       []RootConfig      `yaml:"roots"`
+	Scan        ScanConfig        `yaml:"scan"`
+	Sampling    SamplingConfig    `yaml:"sampling"`
+	Models      ModelsConfig      `yaml:"models"`
+}
+
+type RemoteAdminConfig struct {
+	KeepLocalDashboard bool   `yaml:"keep_local_dashboard"`
+	Enabled            bool   `yaml:"enabled"`
+	Listen             string `yaml:"listen"`
+	ServerName         string `yaml:"server_name"`
+	TLSMode            string `yaml:"tls_mode"`
+	TLSCertFile        string `yaml:"tls_cert_file"`
+	TLSKeyFile         string `yaml:"tls_key_file"`
+	AuthTokenEnv       string `yaml:"auth_token_env"`
+}
+
+func (c RemoteAdminConfig) Endpoint() string {
+	if !c.Enabled {
+		return ""
+	}
+	return "https://" + HostPort(c.Listen, c.ServerName)
 }
 
 type HTTPMCPConfig struct {
-	Enabled       bool     `yaml:"enabled"`
-	AuthToken     string   `yaml:"auth_token"`
-	OperatorToken string   `yaml:"operator_token"`
-	AllowedRoots  []string `yaml:"allowed_roots"`
+	ServerName       string          `yaml:"server_name"`
+	TLSMode          string          `yaml:"tls_mode"`
+	ManagedKeys      bool            `yaml:"managed_keys"`
+	Enabled          bool            `yaml:"enabled"`
+	Listen           string          `yaml:"listen"`
+	TLSCertFile      string          `yaml:"tls_cert_file"`
+	TLSKeyFile       string          `yaml:"tls_key_file"`
+	AuthToken        string          `yaml:"auth_token" json:"-"`
+	AuthTokenEnv     string          `yaml:"auth_token_env"`
+	OperatorToken    string          `yaml:"operator_token" json:"-"`
+	OperatorTokenEnv string          `yaml:"operator_token_env"`
+	AllowedRoots     []string        `yaml:"allowed_roots"`
+	Clients          []HTTPMCPClient `yaml:"clients"`
+}
+
+// HTTPMCPClient gives one search key its own folder permissions.
+type HTTPMCPClient struct {
+	AuthTokenEnv string   `yaml:"auth_token_env"`
+	AllowedRoots []string `yaml:"allowed_roots"`
+}
+
+func (c HTTPMCPConfig) Endpoint() string {
+	if !c.Enabled {
+		return ""
+	}
+	scheme := "http"
+	if c.TLSCertFile != "" || c.TLSMode == "auto" {
+		scheme = "https"
+	}
+	return scheme + "://" + HostPort(c.Listen, c.ServerName) + "/mcp"
+}
+
+// HostPort uses the configured client-facing TLS name and the actual bound port.
+func HostPort(listen, name string) string {
+	if name != "" {
+		if _, port, err := net.SplitHostPort(listen); err == nil {
+			return net.JoinHostPort(name, port)
+		}
+	}
+	return listen
 }
 
 type RootConfig struct {
@@ -44,11 +100,27 @@ type ScanConfig struct {
 	Timezone string `yaml:"timezone"`
 }
 
+const defaultSourceBytes = 8 << 20
+
 type SamplingConfig struct {
-	MaxTextTokens  int   `yaml:"max_text_tokens"`
-	MaxSourceBytes int64 `yaml:"max_source_bytes"`
-	MaxPDFPages    int   `yaml:"max_pdf_pages"`
-	RetainSamples  bool  `yaml:"retain_samples"`
+	FFmpegPath         string `yaml:"ffmpeg_path"`
+	MaxTextTokens      int    `yaml:"max_text_tokens"`
+	MaxSourceBytes     int64  `yaml:"max_source_bytes"`
+	MaxJPEGSourceBytes int64  `yaml:"max_jpeg_source_bytes"`
+	MaxPDFPages        int    `yaml:"max_pdf_pages"`
+	RetainSamples      bool   `yaml:"retain_samples"`
+}
+
+// JPEGSourceLimit includes the metadata pass. Keep a legacy custom read
+// limit unless the operator explicitly sets a separate JPEG allowance.
+func (s SamplingConfig) JPEGSourceLimit() int64 {
+	if s.MaxJPEGSourceBytes > 0 {
+		return s.MaxJPEGSourceBytes
+	}
+	if s.MaxSourceBytes > 0 && s.MaxSourceBytes != defaultSourceBytes {
+		return s.MaxSourceBytes
+	}
+	return 32 << 20
 }
 
 type ModelsConfig struct {
@@ -89,16 +161,18 @@ func DefaultSocketPath() string {
 
 func Defaults() *Config {
 	return &Config{
-		Listen:     "127.0.0.1:8766",
-		StateDir:   DefaultStateDir(),
-		SocketPath: DefaultSocketPath(),
+		Listen:      "127.0.0.1:8766",
+		HTTPMCP:     HTTPMCPConfig{Listen: "127.0.0.1:8767"},
+		RemoteAdmin: RemoteAdminConfig{Listen: "127.0.0.1:8768", AuthTokenEnv: "CYBERDATA_ADMIN_KEY"},
+		StateDir:    DefaultStateDir(),
+		SocketPath:  DefaultSocketPath(),
 		Scan: ScanConfig{
 			DailyAt:  "03:00",
 			Timezone: localTimezone(),
 		},
 		Sampling: SamplingConfig{
 			MaxTextTokens:  2048,
-			MaxSourceBytes: 8 * 1024 * 1024,
+			MaxSourceBytes: defaultSourceBytes,
 			MaxPDFPages:    3,
 			RetainSamples:  true,
 		},
@@ -143,11 +217,18 @@ func Load(path string) (*Config, error) {
 	if cfg.Scan.Timezone == "" {
 		cfg.Scan.Timezone = localTimezone()
 	}
+	if path := cfg.Sampling.FFmpegPath; path != "" {
+		path = ExpandHome(path)
+		if !filepath.IsAbs(path) {
+			return nil, fmt.Errorf("sampling.ffmpeg_path must be an absolute path")
+		}
+		cfg.Sampling.FFmpegPath = path
+	}
 	if cfg.Sampling.MaxTextTokens <= 0 {
 		cfg.Sampling.MaxTextTokens = 2048
 	}
 	if cfg.Sampling.MaxSourceBytes <= 0 {
-		cfg.Sampling.MaxSourceBytes = 8 * 1024 * 1024
+		cfg.Sampling.MaxSourceBytes = defaultSourceBytes
 	}
 	if cfg.Sampling.MaxPDFPages <= 0 {
 		cfg.Sampling.MaxPDFPages = 3

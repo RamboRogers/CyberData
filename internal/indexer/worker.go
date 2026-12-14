@@ -13,10 +13,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/RamboRogers/cyberdata/internal/extract"
-	"github.com/RamboRogers/cyberdata/internal/models"
-	"github.com/RamboRogers/cyberdata/internal/policy"
-	"github.com/RamboRogers/cyberdata/internal/store"
+	"github.com/RamboRogers/cyberdata/v2/internal/extract"
+	"github.com/RamboRogers/cyberdata/v2/internal/models"
+	"github.com/RamboRogers/cyberdata/v2/internal/policy"
+	"github.com/RamboRogers/cyberdata/v2/internal/store"
 )
 
 const (
@@ -354,7 +354,16 @@ func (e *Engine) processRefreshFile(ctx context.Context, j store.IndexJob) {
 		return
 	}
 	budget := extract.Budget{MaxSourceBytes: e.Config.Sampling.MaxSourceBytes, MaxTextTokens: e.Config.Sampling.MaxTextTokens, MaxPDFPages: e.Config.Sampling.MaxPDFPages, RenderPDFScans: len(vision.profiles) != 0}
-	out := sampleIsolated(ctx, sampleRequest{Root: root.AbsolutePath, RelativePath: f.RelativePath, Signature: f.StatSignature, Budget: budget})
+	budget.ImageMetadataOnly = true
+	req := sampleRequest{Root: root.AbsolutePath, RelativePath: f.RelativePath, Signature: f.StatSignature, Budget: budget}
+	out := sampleIsolated(ctx, req)
+	if out.Sample != nil && mediaHeader(out.Sample.Method) {
+		var changed bool
+		out.Sample, changed = e.mediaPreview(ctx, f, j, req, out.Sample)
+		if changed {
+			out.Code = "file_changed"
+		}
+	}
 	if ctx.Err() != nil {
 		return // interrupted lease is recoverable, not a file failure
 	}
@@ -420,8 +429,16 @@ func (e *Engine) processRefreshFile(ctx context.Context, j store.IndexJob) {
 	}
 	toks := sampleRes.Tokens
 	version := extract.ExtractorVersion
-	if analysis != nil {
+	if mediaHeader(sampleRes.Method) || sampleRes.Method == "video_frames" || sampleRes.Method == "image_preview" {
+		version = "media-v1"
+		wantVLM = len(sampleRes.ImageJPEG) > 0
+		if !wantVLM && analysis == nil {
+			analysis = buildMediaMetadataSummary(f, sampleRes)
+		}
+	} else if analysis != nil {
 		version = "pdf-vlm-v1"
+	} else if sampleRes.Method == "svg_labels" || sampleRes.Method == "svg_metadata" {
+		version = "svg-v2"
 	} else if sampleRes.Method == "pdf_text_v2" {
 		version = "pdfium-text-v1"
 	}
@@ -435,6 +452,7 @@ func (e *Engine) processRefreshFile(ctx context.Context, j store.IndexJob) {
 		TokenCountEstimated: sampleRes.TokenEstimated,
 		SourceBytesRead:     sampleRes.SourceBytesRead,
 		ExtractorVersion:    version,
+		DetectedMIME:        sampleRes.MimeType,
 		SampleHash:          sampleRes.SampleHash,
 		SampleText:          sampleText,
 	}
@@ -493,7 +511,16 @@ Rules:
 {"summary":"1-3 clear factual sentences describing the document type, parties/subjects, dates, and purpose","keywords":["..."],"topics":["..."],"entities":["..."]}`
 
 	userMsg := fmt.Sprintf("Filename: %s\nRelative folder: %s\nSample method: %s\n", f.Filename, f.RelativePath, sampleRes.Method)
-	if sampleRes.Text != "" {
+	if sampleRes.Method == "video_frames" {
+		var times []string
+		for _, r := range sampleRes.Ranges {
+			if r.Kind == "frame" {
+				times = append(times, fmt.Sprintf("%.3fs", float64(r.StartMs)/1000))
+			}
+		}
+		userMsg += "\nThe attached image contains sampled video frames from top to bottom at " + strings.Join(times, ", ") +
+			". Describe the visible setting, subjects, activity and any readable text. Limit claims to these frames. Do not infer audio, identities, the title or events outside the sample."
+	} else if sampleRes.Text != "" {
 		excerpt := sampleRes.Text
 		if len(excerpt) > 6000 {
 			excerpt = excerpt[:6000]

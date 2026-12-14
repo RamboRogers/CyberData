@@ -1,0 +1,33 @@
+/* Copyright 2026 Matthew Rogers */
+/* SPDX-License-Identifier: Apache-2.0 */
+@font-face { font-family: Space; src:url('/fonts/space-grotesk-400.woff2'); font-weight:400; font-display:swap; }
+@font-face { font-family: Space; src:url('/fonts/space-grotesk-600.woff2'); font-weight:600; font-display:swap; }
+@font-face { font-family: Jet; src:url('/fonts/jetbrains-mono-400.woff2'); font-display:swap; }
+* { box-sizing:border-box; }
+body {
+  margin:0;
+  background:radial-gradient(ellipse at 50% 36%, #0d1b12, transparent 55%), #060907;
+  color:#f2f7f3; color-scheme:dark;
+  font: 1rem/1.5 Space,system-ui,sans-serif;
+  min-height:100vh; min-height:100dvh;
+  display:grid; place-items:center; padding:24px 16px;
+}
+main { width:min(100%,424px); min-width:0; }
+header { display:flex; align-items:center; justify-content:center; gap:10px; font-size:1.4rem; font-weight:600; letter-spacing:-.035em; }
+form { border:1px solid #2a352e; border-radius:14px; padding:clamp(20px,5vw,32px); background:#0b100d; margin:24px 0 18px; box-shadow:0 16px 50px #0005; }
+h1 { font-size:1.45rem; line-height:1.3; letter-spacing:-.035em; margin:0 0 8px; }
+.host { display:flex; align-items:center; gap:7px; color:#a7b9ac; font: .84rem/1.5 Jet,monospace; overflow-wrap:anywhere; }
+.host svg { flex:none; color:#62ee82; }
+label { display:block; font-size:.9rem; font-weight:600; margin:26px 0 7px; }
+.credential { display:flex; align-items:center; border:1px solid #354338; background:#060a07; border-radius:7px; }
+.credential:focus-within { border-color:#63dc7c; box-shadow:0 0 0 3px #60f47918; }
+input { width:100%; min-width:0; outline:none; font:1rem Jet,monospace; padding:11px 12px; color:inherit; border:0; background:transparent; }
+button { cursor:pointer; border:0; border-radius:7px; font:600 .98rem Space,system-ui,sans-serif; color:#061209; width:100%; padding:13px; background:#5eec7e; }
+button:focus-visible { outline:2px solid #97faae; outline-offset:3px; }
+button:hover { filter:brightness(1.1); }
+button:disabled { opacity:.6; cursor:wait; }
+#toggle { background:transparent; font-size:.85rem; color:#b7cdbb; width:auto; }
+p { color:#a7b9ac; font-size:.85rem; margin:9px 0 20px; }
+#error, #notice { color:#ffc77b; margin:14px 0; }
+footer { color:#98a89d; font-size:.8rem; text-align:center; }
+footer span { color:#6d8074; margin:0 5px; }

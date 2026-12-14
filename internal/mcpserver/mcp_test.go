@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/RamboRogers/cyberdata/internal/service"
-	"github.com/RamboRogers/cyberdata/internal/version"
+	"github.com/RamboRogers/cyberdata/v2/internal/service"
+	"github.com/RamboRogers/cyberdata/v2/internal/version"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 

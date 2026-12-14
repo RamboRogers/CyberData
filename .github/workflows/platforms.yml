@@ -32,7 +32,9 @@ jobs:
       - if: runner.os == 'macOS'
         run: go build -trimpath -o bin/ ./cmd/cyberdata
       - if: runner.os == 'macOS'
-        run: python3 scripts/test-service.py bin/cyberdata
+        run: |
+          python3 scripts/test-service.py bin/cyberdata
+          python3 scripts/test-remote.py bin/cyberdata
       - if: runner.os == 'Windows'
         run: python scripts/build-standalone.py --test-native
       - if: runner.os == 'Linux'

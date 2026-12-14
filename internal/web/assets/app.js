@@ -3,6 +3,7 @@
 
 import { modelManager, activeModels, routeLabel } from './models.js';
 import { agentSetup } from './connect.js';
+import { remoteAccess } from './access.js';
 import { pdfTools } from './pdf.js';
 import { operations, localTime } from './operations.js';
 
@@ -10,6 +11,7 @@ const $ = (id) => document.getElementById(id);
 
 const state = {
   csrf: '',
+  remote: location.protocol === 'https:',
   view: 'search',
   mode: 'hybrid',
   status: null,
@@ -22,6 +24,7 @@ const state = {
 
 const models = modelManager({ api, esc, toast, refreshStatus, loadSystemView });
 const agents = agentSetup({ state, api, copyText });
+const access = remoteAccess({ state, api, copyText, toast, refreshStatus });
 const ops = operations({ state, api, toast, esc, refreshStatus, switchView, openInspector, openAddFolderModal });
 const pdf = pdfTools({ state, api, toast, esc, refreshStatus, switchView });
 let statusRequest = 0,
@@ -34,10 +37,29 @@ let statusRequest = 0,
 let returnFocus, lastQuery, foldersHash;
 
 // --- API Helpers ---
+let leaving = false;
+function endSession(expired) {
+  if (leaving) return;
+  leaving = true;
+  state.csrf = '';
+  document.body.replaceChildren();
+  history.replaceState(null, '', expired ? '/#expired' : '/');
+  location.reload();
+}
+
 async function initSession() {
   const r = await fetch('/api/session');
+  if (r.status === 401) endSession(true);
   if (!r.ok) throw new Error('Cannot connect to CyberData.');
-  state.csrf = (await r.json()).csrf_token;
+  const data = await r.json();
+  state.csrf = data.csrf_token;
+  state.remote = !!data.remote;
+  $('admin-strip').classList.toggle('hidden', !state.remote);
+  document.querySelector('[data-view="connect"]').classList.toggle('hidden', state.remote);
+  if (state.remote) {
+    $('admin-host').textContent = location.host;
+    $('sign-out').title = 'Session ends ' + new Date(data.expires_at).toLocaleString();
+  }
 }
 
 async function api(path, opts = {}, canRenew = true) {
@@ -46,6 +68,10 @@ async function api(path, opts = {}, canRenew = true) {
     headers['X-CyberData-CSRF'] = state.csrf;
   }
   const resp = await fetch(path, Object.assign({}, opts, { headers }));
+  if (resp.status === 401) {
+    endSession(true);
+    throw new Error('Session ended');
+  }
   const data = await resp.json().catch(() => ({}));
   if (resp.status === 403 && canRenew && data.error?.includes('CSRF')) {
     await initSession();
@@ -78,6 +104,7 @@ function toast(msg, kind = 'ok') {
   const el = document.createElement('div');
   el.className = `toast ${kind}`;
   el.textContent = msg;
+  if (kind !== 'err') region.querySelectorAll('.toast.ok').forEach((old) => old.remove());
   region.appendChild(el);
   setTimeout(() => el.remove(), 3800);
 }
@@ -191,6 +218,7 @@ function reasonBadgeHTML(r) {
 
 // --- Navigation ---
 function switchView(viewName) {
+  if (state.remote && (!viewName || viewName === 'connect')) viewName = 'access';
   if (![...document.querySelectorAll('.nav-item')].some((b) => b.dataset.view === viewName)) viewName = 'search';
   if (!$('inspector-drawer').classList.contains('hidden')) closeInspector();
   if (viewName !== location.hash.slice(1)) {
@@ -217,6 +245,7 @@ function switchView(viewName) {
   if (viewName === 'schedules') ops.loadSchedules();
   if (viewName === 'search' && changed && state.status) runSearch();
   if (viewName === 'connect') renderConnectView(true);
+  if (viewName === 'access') access.load();
   if (viewName === 'system') loadSystemView();
 }
 
@@ -225,7 +254,7 @@ async function refreshStatus() {
   const id = ++statusRequest;
   try {
     const st = await api('/api/status', { signal: AbortSignal.timeout(10000) });
-    if (id !== statusRequest) return;
+    if (leaving || id !== statusRequest) return;
     const previous = state.status;
     const reconnected = !$('offline-banner').classList.contains('hidden');
     $('offline-banner').classList.add('hidden');
@@ -308,8 +337,9 @@ async function refreshStatus() {
     }
     if (state.view === 'folders') loadFolders(true);
     if (state.view === 'connect') renderConnectView();
+    if (state.view === 'access' && (reconnected || previous?.config_revision !== st.config_revision)) access.load();
   } catch (e) {
-    if (id !== statusRequest) return;
+    if (leaving || id !== statusRequest) return;
     $('offline-banner').classList.remove('hidden');
     $('rail-status-meta').textContent = 'Reconnecting…';
     $('rail-status-dot').className = 'status-dot offline';
@@ -511,8 +541,11 @@ async function openInspector(fileID) {
     if (request !== inspectorRequest) return;
     state.activeFile = det;
     for (const b of drawer.querySelectorAll('.drawer-actions button,.tab-btn')) b.disabled = false;
-    $('btn-insp-reveal').classList.toggle('hidden', state.status?.platform !== 'darwin');
-    $('btn-insp-enrich').textContent = det.can_summarize ? 'Summarize with AI' : 'Index preview locally';
+    $('btn-insp-reveal').classList.toggle('hidden', state.remote || state.status?.platform !== 'darwin');
+    const media = ['audio', 'video', 'image'].includes(det.file.file_family) && !det.supported_selectors?.length;
+    $('btn-insp-enrich').textContent = det.can_summarize
+      ? det.file.file_family === 'video' ? 'Analyze frames' : 'Summarize with AI'
+      : media ? 'Refresh metadata' : 'Index preview locally';
     const encrypted = det.file.facts?.processing_reason === 'encrypted';
     $('btn-insp-enrich').disabled = !!det.names_only || encrypted;
     $('btn-insp-enrich').title = encrypted
@@ -520,7 +553,7 @@ async function openInspector(fileID) {
       : det.names_only
         ? 'This folder is set to filenames only'
         : '';
-    $('tab-read').disabled = $('tab-find').disabled = encrypted;
+    $('tab-read').disabled = $('tab-find').disabled = encrypted || media;
     $('insp-filename').textContent = det.file.filename;
     $('insp-path').textContent = `${resultContext(det.file)} · Revision ${det.file.file_revision}`;
     renderInspectorOverview(det);
@@ -557,6 +590,14 @@ function setDrawerTab(tab) {
   document.querySelectorAll('.dtab-panel').forEach((p) => p.classList.toggle('active', p.id === `dtab-${tab}`));
 }
 
+function mediaTime(ms) {
+  const seconds = Math.floor(ms / 1000);
+  const two = (n) => String(n).padStart(2, '0');
+  const hours = seconds >= 3600 ? Math.floor(seconds / 3600) + ':' : '';
+  const fraction = ms % 1000 ? '.' + String(ms % 1000).padStart(3, '0').replace(/0+$/, '') : '';
+  return hours + two(Math.floor(seconds / 60) % 60) + ':' + two(seconds % 60) + fraction;
+}
+
 function renderInspectorOverview(det) {
   const f = det.file;
   const sa = det.sample;
@@ -570,26 +611,54 @@ function renderInspectorOverview(det) {
           `<dt class="kv-key">${esc(label)}</dt><dd class="kv-val${mono ? ' mono' : ''}">${esc(value)}</dd>`
       )
       .join('')}</dl>`;
-  const facts = Object.entries(f.facts || {})
-    .filter(([k, v]) => k !== 'processing_reason' && v != null && v !== '' && (!Array.isArray(v) || v.length))
-    .map(([k, v]) => [
-      {
-        ocr_pages: 'Legacy OCR pages',
-        vlm_model: 'Vision model',
-        vlm_pages: 'AI-analyzed pages',
-        text_pages: 'Text-layer pages',
-        needs_vision: 'Vision analysis needed',
-      }[k] || titleCase(k),
-      typeof v === 'boolean'
-        ? v
-          ? 'Yes'
-          : 'No'
-        : Array.isArray(v)
-          ? v.join(', ')
-          : typeof v === 'object'
-            ? JSON.stringify(v)
-            : v,
-    ]);
+  const visualStatus = {
+    identified: 'Embedded metadata or filename is descriptive. Automatic visual analysis was skipped.',
+    no_decoder: 'Set sampling.ffmpeg_path to a local FFmpeg executable to enable optional visual previews.',
+    no_vision: 'Visual analysis needs an image-capable summarizer with content permission for this folder.',
+    unavailable: 'No usable visual preview within the processing limits. The metadata is searchable.',
+    retry_jpeg: 'The next scan can retry this preview with an approved vision model.',
+    jpeg_limit: 'JPEG preview exceeded the source read limit or 40 megapixels. The photo metadata is searchable.',
+  };
+  const factLabels = {
+    view_box: 'View box',
+    duration_ms: 'Duration',
+    sample_rate_hz: 'Audio sample rate',
+    bit_depth: 'Bit depth',
+    bitrate_kbps: 'Bitrate',
+    has_cover_art: 'Embedded cover art',
+    album_artist: 'Album artist',
+    track_number: 'Track',
+    disc_number: 'Disc',
+    lens_model: 'Lens',
+    captured_at: 'Captured (camera time)',
+    ocr_pages: 'Legacy OCR pages',
+    vlm_model: 'Vision model',
+    vlm_pages: 'AI-analyzed pages',
+    text_pages: 'Text-layer pages',
+    needs_vision: 'Vision analysis needed',
+  };
+  const factValue = (k, v) => {
+    if (k === 'duration_ms') return mediaTime(v);
+    if (k === 'sample_rate_hz') return v + ' Hz';
+    if (k === 'bit_depth') return v + '-bit';
+    if (k === 'bitrate_kbps') return v + ' kbps';
+    if (typeof v === 'boolean') return v ? 'Yes' : 'No';
+    if (Array.isArray(v)) return v.join(', ');
+    return typeof v === 'object' ? JSON.stringify(v) : v;
+  };
+  const { processing_reason, visual_status, frame_times_ms, ...details } = f.facts || {};
+  const facts = [];
+  if (details.width && details.height) {
+    facts.push(['Dimensions', details.width + ' × ' + details.height]);
+    delete details.width;
+    delete details.height;
+  }
+  if (details.codecs?.length === 1 && [details.video_codec, details.audio_codec].includes(details.codecs[0]))
+    delete details.codecs;
+  for (const [key, value] of Object.entries(details)) {
+    if (value == null || value === '' || (Array.isArray(value) && !value.length)) continue;
+    facts.push([factLabels[key] || titleCase(key), factValue(key, value)]);
+  }
   const topics = [
     ...new Set(
       [su?.generated?.keywords, su?.generated?.topics].flatMap((items) => (Array.isArray(items) ? items : []))
@@ -610,12 +679,30 @@ function renderInspectorOverview(det) {
       <h3>Search coverage</h3>
       ${fields([
         ['Preview', det.coverage_label],
+        ...(frame_times_ms?.length ? [['Frame times', frame_times_ms.map(mediaTime).join(' · ')]] : []),
+        ...(visualStatus[visual_status] ? [['Visual analysis', visualStatus[visual_status]]] : []),
         ...(sa
           ? [
               [
                 'Method',
                 {
-                  mp4_metadata: 'Media headers only',
+                  mp4_metadata: 'MP4 / QuickTime headers',
+                  matroska_metadata: 'Matroska / WebM headers',
+                  audio_metadata: 'Audio tags and headers',
+                  avi_metadata: 'AVI headers',
+                  asf_metadata: 'WMV / ASF headers',
+                  mpegts_metadata: 'MPEG-TS / M2TS headers',
+                  mpegps_metadata: 'MPEG program stream headers',
+                  flv_metadata: 'FLV headers',
+                  ogg_metadata: 'Ogg media headers',
+                  raw_metadata: 'Camera RAW EXIF headers',
+                  nfo_metadata: 'NFO media sidecar',
+                  xmp_metadata: 'XMP photo sidecar',
+                  video_frames: 'Video headers and selected frames',
+                  svg_labels: 'SVG text and labels',
+                  svg_metadata: 'SVG metadata',
+                  image_metadata: 'Image headers',
+                  image_preview: 'Downscaled image',
                   zip_directory: 'Archive directory only',
                   '7z_header': 'Archive header only',
                   iwork_metadata: 'Document metadata only',
@@ -629,11 +716,11 @@ function renderInspectorOverview(det) {
                   pdf_vlm_mixed: 'Embedded text and vision model analysis',
                 }[sa.sample_method] || titleCase(sa.sample_method || sa.method || 'Unknown'),
               ],
-              ['Source read', `${fmtBytes(sa.source_bytes_read)} · ${sa.sample_tokens || 0} estimated tokens`],
+              ['Source read', fmtBytes(sa.source_bytes_read) + (sa.sample_tokens ? ` · ${sa.sample_tokens} estimated tokens` : '')],
             ]
           : []),
         ['Semantic search', vectors.join(' · ') || 'No embeddings'],
-        ['Index state', titleCase(f.facts?.processing_reason || f.index_state)],
+        ['Index state', titleCase(processing_reason || f.index_state)],
       ])}
       ${det.names_only ? '<p class="muted-text">Automatic previews are off for this folder.</p>' : ''}
       ${f.facts?.processing_reason === 'encrypted' ? '<p class="muted-text">The file is encrypted. To make its contents searchable, add an unlocked copy to a watched folder.</p>' : ''}
@@ -641,16 +728,20 @@ function renderInspectorOverview(det) {
     ${
       su
         ? `<section class="insp-section">
-      <h3>AI summary <span class="muted-text">${esc(su.summary_model)}</span></h3>
+      <h3>${su.summary_prompt_version === 'media-metadata-v1' ? 'Metadata summary' : 'AI summary'} <span class="muted-text">${esc(su.summary_model === 'local-metadata' ? 'Extracted locally' : su.summary_model)}</span></h3>
       <p class="summary-text">${esc(su.content_summary)}</p>
       ${insights || (topics.length ? `<p class="muted-text">${topics.map(esc).join(' · ')}</p>` : '')}
-      <button type="button" class="text-btn" id="verify-source">Check against the source</button>
+      ${det.supported_selectors?.length
+        ? '<button type="button" class="text-btn" id="verify-source">Check against the source</button>'
+        : sa?.sample_method === 'video_frames'
+          ? '<p class="muted-text">This description covers selected frames only. Open the original to verify the scene or audio.</p>'
+          : ''}
     </section>`
         : ''
     }
     ${facts.length ? `<section class="insp-section"><h3>Extracted details</h3>${fields(facts)}</section>` : ''}
     <section class="insp-section"><h3>File information</h3>${fields(properties)}</section>`;
-  if (su) $('verify-source').onclick = () => $('tab-read').click();
+  if ($('verify-source')) $('verify-source').onclick = () => $('tab-read').click();
 }
 
 function setupSourceReader(det) {
@@ -1170,7 +1261,7 @@ function renderConnectView(refresh = false) {
   if (offline) {
     $('mcp-snippet-code').textContent = '';
     $('mcp-client-note').textContent = 'Reconnect to CyberData to get the current client configuration.';
-    for (const key of ['binary-path', 'socket-path', 'http-status'])
+    for (const key of ['binary-path', 'socket-path'])
       $('connect-' + key).textContent = 'Unavailable';
     return;
   }
@@ -1180,9 +1271,6 @@ function renderConnectView(refresh = false) {
   const shellQuote = (value) => "'" + value.replaceAll("'", windows ? "''" : "'\\''") + "'";
   $('connect-binary-path').textContent = bin;
   $('connect-socket-path').textContent = sock;
-  $('connect-http-status').textContent = st?.http_mcp_enabled
-    ? `Enabled at http://${st.listen_addr}/mcp`
-    : 'Disabled (local stdio default)';
 
   const terminal = windows ? 'PowerShell' : 'Terminal';
   $('mcp-format').textContent = { hermes: 'YAML', codex: terminal, 'claude-code': terminal, 'claude-desktop': 'JSON' }[
@@ -1281,6 +1369,21 @@ function bindEvents() {
   ops.bind();
   window.addEventListener('hashchange', () => switchView(location.hash.slice(1)));
   $('btn-reconnect').onclick = refreshStatus;
+  $('sign-out').onclick = async () => {
+    $('sign-out').disabled = true;
+    try {
+      await api('/api/logout', { method: 'POST' });
+      endSession(false);
+    } catch (error) {
+      if (!leaving) {
+        $('sign-out').disabled = false;
+        toast('Could not sign out. Check your connection and try again.', 'err');
+      }
+    }
+  };
+  window.addEventListener('pageshow', (e) => {
+    if (e.persisted && state.remote) location.reload();
+  });
   $('rail-status-pill').onclick = () => {
     const st = state.status;
     if (st?.queue.dead) ops.selectFilter('dead', '');
@@ -1534,7 +1637,9 @@ async function boot() {
   } catch {
     $('offline-banner').classList.remove('hidden');
   }
+  if (leaving) return;
   await refreshStatus();
+  if (leaving) return;
   switchView(location.hash.slice(1));
   if (state.view === 'search') runSearch();
   let timer,

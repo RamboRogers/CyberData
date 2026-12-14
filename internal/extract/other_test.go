@@ -45,13 +45,16 @@ func otherZIP(t *testing.T, entries map[string]string) []byte {
 
 func TestZIPDirectoryBoundedAndFiltered(t *testing.T) {
 	archive := otherZIP(t, map[string]string{
-		"documents/report.txt": "NEVER READ",
-		"../../escape.txt":     "unsafe",
-		"notes/.env":           "private",
-		"keys/id_rsa":          "private",
-		"/absolute":            "private",
-		"__MACOSX/.DS_Store":   "noise",
-		"credentials.json":     "secret",
+		"documents/report.txt":         "NEVER READ",
+		"documents/~$report.docx":      "temporary owner",
+		"notes.pdf.download/notes.pdf": "partial",
+		"movie.mp4.part":               "partial",
+		"../../escape.txt":             "unsafe",
+		"notes/.env":                   "private",
+		"keys/id_rsa":                  "private",
+		"/absolute":                    "private",
+		"__MACOSX/.DS_Store":           "noise",
+		"credentials.json":             "secret",
 	})
 	result, err := probeOther(archive, "zip", 0)
 	if err != nil || result.Method != "zip_directory" || result.Text != "documents/report.txt" || result.Facts["visible_files"] != 1 {

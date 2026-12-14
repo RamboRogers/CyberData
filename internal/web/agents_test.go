@@ -15,9 +15,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/RamboRogers/cyberdata/internal/agentsetup"
-	"github.com/RamboRogers/cyberdata/internal/config"
-	"github.com/RamboRogers/cyberdata/internal/service"
+	"github.com/RamboRogers/cyberdata/v2/internal/agentsetup"
+	"github.com/RamboRogers/cyberdata/v2/internal/config"
+	"github.com/RamboRogers/cyberdata/v2/internal/service"
 )
 
 func TestLocalAgentSetup(t *testing.T) {
@@ -87,8 +87,13 @@ func TestLocalAgentSetup(t *testing.T) {
 			t.Fatalf("unexpected %s response", action)
 		}
 	}
-	raw := call(httptest.NewRequest("GET", base+"SKILL.md", nil), 200)
-	zipped := call(httptest.NewRequest("GET", base+"cyberdata-search.zip", nil), 200)
+	download := func(name string) []byte {
+		req := httptest.NewRequest("GET", base+name, nil)
+		req.RemoteAddr = "127.0.0.1:54321"
+		return call(req, 200)
+	}
+	raw := download("SKILL.md")
+	zipped := download("cyberdata-search.zip")
 	z, err := zip.NewReader(bytes.NewReader(zipped), int64(len(zipped)))
 	if err != nil || len(z.File) != 1 || z.File[0].Name != "cyberdata-search/SKILL.md" {
 		t.Fatal("invalid portable skill bundle")

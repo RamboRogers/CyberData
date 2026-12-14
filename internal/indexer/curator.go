@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/RamboRogers/cyberdata/internal/models"
-	"github.com/RamboRogers/cyberdata/internal/policy"
-	"github.com/RamboRogers/cyberdata/internal/store"
+	"github.com/RamboRogers/cyberdata/v2/internal/models"
+	"github.com/RamboRogers/cyberdata/v2/internal/policy"
+	"github.com/RamboRogers/cyberdata/v2/internal/store"
 )
 
 const (
@@ -121,7 +121,7 @@ func (e *Engine) curatePass(ctx context.Context, rootID string, rows []int64, pr
 		e.Logger.Warn("folder curation failed", "root_id", rootID, "err", err)
 	}
 	if ctx.Err() == nil {
-		if _, err := e.Store.QueuePreviews(ctx, rootID, labels, rows); err != nil && ctx.Err() == nil {
+		if _, err := e.Store.QueuePreviews(ctx, rootID, labels, rows, e.Config.Sampling.FFmpegPath != ""); err != nil && ctx.Err() == nil {
 			e.Logger.Warn("could not queue previews", "root_id", rootID, "err", err)
 		}
 		e.WakeWorkers()
@@ -363,6 +363,11 @@ Rules:
 func buildGroups(files []store.FileRecord, exclusions, overrides []string) []folderGroup {
 	byKey := map[string]*folderGroup{}
 	for _, f := range files {
+		// Media selection uses the local title and filename. A model's
+		// folder-wide recommendation cannot decide which clips need frames.
+		if f.FileFamily == "video" || f.FileFamily == "audio" || (f.FileFamily == "image" && policy.ReaderExtension(f.Extension) != "svg") {
+			continue
+		}
 		if f.SizeBytes <= 0 || policy.IsExcluded(f.RelativePath, exclusions) || policy.IsNamesOnlyOverridden(f.RelativePath, overrides) {
 			continue
 		}

@@ -14,7 +14,7 @@ import (
 	"image/png"
 	"io"
 
-	"github.com/RamboRogers/cyberdata/internal/store"
+	"github.com/RamboRogers/cyberdata/v2/internal/store"
 	"golang.org/x/image/bmp"
 	"golang.org/x/image/draw"
 	"golang.org/x/image/tiff"
@@ -24,6 +24,7 @@ import (
 const (
 	maxInputImagePixels = 40_000_000
 	maxPreviewSide      = 1024
+	maxImageHeaderBytes = 256 << 10
 )
 
 var ErrMalformedImage = errors.New("malformed image")
@@ -43,33 +44,95 @@ func imageDecodeError(mr *MeteredReaderAt, err error) error {
 	return fmt.Errorf("%w: %w", ErrMalformedImage, err)
 }
 
-func sampleImage(mr *MeteredReaderAt, ext string, _ Budget, sniff ...[]byte) (*Result, error) {
-	if (len(sniff) > 0 && bytes.HasPrefix(sniff[0], []byte("8BPS"))) || (ext == "psd" && len(sniff) == 0) {
+func imageMetadata(format string, width, height int) *Result {
+	mime := "image/" + format
+	if format == "psd" {
+		mime = "image/vnd.adobe.photoshop"
+	}
+	return headerFacts("image_metadata", mime, map[string]any{"width": width, "height": height, "format": format})
+}
+
+func sampleImage(mr *MeteredReaderAt, ext string, b Budget, sniff ...[]byte) (*Result, error) {
+	var prefix []byte
+	if len(sniff) > 0 {
+		prefix = sniff[0]
+	}
+	if isHEIF(prefix) {
+		return sampleHEIF(mr, prefix)
+	}
+	if bytes.HasPrefix(prefix, []byte("8BPS")) || (ext == "psd" && len(sniff) == 0) {
+		if b.ImageMetadataOnly {
+			head, _, err := otherPrefix(mr, prefix, 26)
+			if err != nil {
+				return nil, err
+			}
+			be := binary.BigEndian
+			if len(head) < 26 || string(head[:4]) != "8BPS" || be.Uint16(head[4:]) != 1 {
+				return nil, ErrUnsupportedFile
+			}
+			w, h := int(be.Uint32(head[18:])), int(be.Uint32(head[14:]))
+			if min(w, h) < 1 || max(w, h) > 30000 {
+				return nil, ErrMalformedImage
+			}
+			return imageMetadata("psd", w, h), nil
+		}
 		img, err := decodePSD(mr)
 		if err != nil {
 			return nil, err
 		}
 		return encodeImagePreview(img, "psd", 1)
 	}
+	if len(sniff) == 0 {
+		// Nested previews can arrive without a format probe.
+		var err error
+		prefix, _, err = otherPrefix(mr, nil, 2)
+		if err != nil {
+			return nil, imageDecodeError(mr, err)
+		}
+	}
+	offset := int64(len(prefix))
+	if bytes.HasPrefix(prefix, []byte{0xff, 0xd8}) {
+		var err error
+		prefix, offset, err = compactJPEGHeader(mr, prefix)
+		if err != nil {
+			return nil, imageDecodeError(mr, err)
+		}
+	}
 	// Reuse the sniffed bytes and configuration header for decoding. Limit
 	// the cache independently of how much metadata the input claims to have.
 	var header bytes.Buffer
-	if len(sniff) > 0 {
-		header.Write(sniff[0])
+	header.Write(prefix)
+	body := io.NewSectionReader(mr, offset, mr.Size()-offset)
+	cfgReader := io.MultiReader(bytes.NewReader(header.Bytes()), io.TeeReader(io.LimitReader(body, maxImageHeaderBytes), &header), body)
+	if b.ImageMetadataOnly {
+		cfgReader = io.LimitReader(cfgReader, maxImageHeaderBytes)
 	}
-	body := io.NewSectionReader(mr, int64(header.Len()), mr.Size()-int64(header.Len()))
-	cfgReader := io.MultiReader(bytes.NewReader(header.Bytes()), io.TeeReader(io.LimitReader(body, 256<<10), &header), body)
 	cfg, format, err := image.DecodeConfig(cfgReader)
 	if err != nil {
+		if b.ImageMetadataOnly && header.Len() >= maxImageHeaderBytes && mr.Size() > maxImageHeaderBytes {
+			return nil, ErrBudgetExceeded
+		}
 		return nil, imageDecodeError(mr, err)
 	}
 	if cfg.Width <= 0 || cfg.Height <= 0 {
 		return nil, ErrMalformedImage
 	}
+	metadata := imageMetadata(format, cfg.Width, cfg.Height)
+	orientation := photoFacts(format, header.Bytes(), metadata.Facts)
+	if format == "webp" && metadata.Facts["camera_make"] == nil && metadata.Facts["captured_at"] == nil && metadata.Facts["title"] == nil {
+		if exif := webpEXIFAt(mr); len(exif) > 0 {
+			if o := photoFacts("tiff", exif, metadata.Facts); o > 1 {
+				orientation = o
+			}
+		}
+	}
+	if b.ImageMetadataOnly {
+		return metadata, nil
+	}
 	if cfg.Width > maxInputImagePixels/cfg.Height {
 		return nil, ErrBudgetExceeded
 	}
-	n := int64(header.Len())
+	n := offset + int64(header.Len()-len(prefix))
 	reader := io.MultiReader(bytes.NewReader(header.Bytes()), io.NewSectionReader(mr, n, mr.Size()-n))
 	img, decoded, err := image.Decode(reader)
 	if err != nil {
@@ -79,17 +142,15 @@ func sampleImage(mr *MeteredReaderAt, ext string, _ Budget, sniff ...[]byte) (*R
 		return nil, ErrMalformedImage
 	}
 
-	orientation := 1
-	if format == "jpeg" {
-		orientation = jpegOrientation(header.Bytes())
-	}
-	return encodeImagePreview(img, format, orientation)
+	return metadata.withPreview(img, orientation)
 }
 
 func encodeImagePreview(img image.Image, format string, orientation int) (*Result, error) {
-	w, h := img.Bounds().Dx(), img.Bounds().Dy()
+	return imageMetadata(format, img.Bounds().Dx(), img.Bounds().Dy()).withPreview(img, orientation)
+}
+
+func (r *Result) withPreview(img image.Image, orientation int) (*Result, error) {
 	dst := orientPreview(downscaleImage(img, maxPreviewSide), orientation)
-	facts := map[string]any{"width": w, "height": h, "format": format}
 	// Vision encoders can reject extreme aspect ratios and sub-patch
 	// dimensions. Center the original pixels on white, without stretching.
 	pw, ph := dst.Bounds().Dx(), dst.Bounds().Dy()
@@ -100,24 +161,17 @@ func encodeImagePreview(img image.Image, format string, orientation int) (*Resul
 		rect := image.Rect(0, 0, pw, ph).Add(image.Pt((width-pw)/2, (height-ph)/2))
 		draw.Draw(canvas, rect, dst, dst.Bounds().Min, draw.Src)
 		dst = canvas
-		facts["preview_padded"] = true
-	}
-	mime := "image/" + format
-	if format == "psd" {
-		mime = "image/vnd.adobe.photoshop"
+		r.Facts["preview_padded"] = true
 	}
 	var out bytes.Buffer
 	if err := jpeg.Encode(&out, dst, &jpeg.Options{Quality: 80}); err != nil {
 		return nil, err
 	}
-	return &Result{
-		Method:    "image_preview",
-		ImageJPEG: out.Bytes(),
-		Ranges:    []store.SampleRange{{Kind: "image"}},
-		Truncated: w > maxPreviewSide || h > maxPreviewSide,
-		Facts:     facts,
-		MimeType:  mime,
-	}, nil
+	r.Method = "image_preview"
+	r.ImageJPEG = out.Bytes()
+	r.Ranges = []store.SampleRange{{Kind: "image"}}
+	r.Truncated = max(img.Bounds().Dx(), img.Bounds().Dy()) > maxPreviewSide
+	return r, nil
 }
 
 func downscaleImage(src image.Image, maxSide int) *image.RGBA {
@@ -134,58 +188,6 @@ func downscaleImage(src image.Image, maxSide int) *image.RGBA {
 	// without a float buffer proportional to the original image height.
 	draw.ApproxBiLinear.Scale(dst, dst.Bounds(), src, b, draw.Over, nil)
 	return dst
-}
-
-// Read only the EXIF orientation field in JPEG APP1. Ignore broken or
-// absent metadata. The freshly encoded preview carries no EXIF payload.
-func jpegOrientation(data []byte) int {
-	if len(data) < 2 || data[0] != 0xff || data[1] != 0xd8 {
-		return 1
-	}
-	for data = data[2:]; len(data) >= 4 && data[0] == 0xff; {
-		if data[1] == 0xff {
-			data = data[1:]
-			continue
-		}
-		n := int(binary.BigEndian.Uint16(data[2:4]))
-		if n < 2 || n+2 > len(data) || data[1] == 0xda || data[1] == 0xd9 {
-			break
-		}
-		segment := data[4 : n+2]
-		if data[1] == 0xe1 && bytes.HasPrefix(segment, []byte("Exif\x00\x00")) {
-			return tiffOrientation(segment[6:])
-		}
-		data = data[n+2:]
-	}
-	return 1
-}
-
-func tiffOrientation(data []byte) int {
-	if len(data) < 8 {
-		return 1
-	}
-	var order binary.ByteOrder
-	switch string(data[:4]) {
-	case "II\x2a\x00":
-		order = binary.LittleEndian
-	case "MM\x00\x2a":
-		order = binary.BigEndian
-	default:
-		return 1
-	}
-	offset := int(order.Uint32(data[4:]))
-	if offset < 8 || offset > len(data)-2 {
-		return 1
-	}
-	count := int(order.Uint16(data[offset:]))
-	data = data[offset+2:]
-	for ; count > 0 && len(data) >= 12; count-- {
-		if order.Uint16(data) == 0x112 && order.Uint16(data[2:]) == 3 && order.Uint32(data[4:]) == 1 {
-			return int(order.Uint16(data[8:]))
-		}
-		data = data[12:]
-	}
-	return 1
 }
 
 func orientPreview(img *image.RGBA, orientation int) *image.RGBA {

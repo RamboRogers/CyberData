@@ -18,7 +18,8 @@ import (
 	"sync/atomic"
 	"unicode/utf8"
 
-	"github.com/RamboRogers/cyberdata/internal/store"
+	"github.com/RamboRogers/cyberdata/v2/internal/policy"
+	"github.com/RamboRogers/cyberdata/v2/internal/store"
 )
 
 const (
@@ -36,10 +37,12 @@ var (
 )
 
 type Budget struct {
-	MaxSourceBytes int64
-	MaxTextTokens  int
-	MaxPDFPages    int
-	RenderPDFScans bool
+	MaxSourceBytes    int64
+	MaxTextTokens     int
+	MaxPDFPages       int
+	RenderPDFScans    bool
+	ImageMetadataOnly bool
+	FFmpegPath        string
 }
 
 func DefaultBudget() Budget {
@@ -92,8 +95,11 @@ func (m *MeteredReaderAt) ReadAt(p []byte, off int64) (int, error) {
 func (m *MeteredReaderAt) BytesRead() int64 { return m.read.Load() }
 func (m *MeteredReaderAt) Size() int64      { return m.size }
 
+type movieLayout struct{ mdat, mdatEnd, moov, moovEnd int64 }
+
 // Result is the normalized output of bounded sampling.
 type Result struct {
+	movie           movieLayout
 	PDF             *PDFDocument // internal sparse page images, never stored
 	Method          string
 	Text            string
@@ -132,7 +138,7 @@ type SearchMatch struct {
 
 // SupportedSelectors returns the read selectors supported for a given file family/extension.
 func SupportedSelectors(family, ext string) []string {
-	e := strings.ToLower(strings.TrimPrefix(ext, "."))
+	e := policy.ReaderExtension(ext)
 	switch {
 	case family == "pdf" || e == "pdf":
 		return []string{"pages"}
@@ -140,7 +146,7 @@ func SupportedSelectors(family, ext string) []string {
 		return []string{"rows"}
 	case e == "pptx" || e == "pptm":
 		return []string{"slides"}
-	case e == "docx" || e == "docm" || e == "odt" || e == "ods" || e == "odp" || e == "doc" || e == "rtf" || e == "html" || e == "htm":
+	case e == "docx" || e == "docm" || e == "odt" || e == "ods" || e == "odp" || e == "doc" || e == "rtf" || e == "html" || e == "htm" || e == "svg":
 		return []string{"blocks"}
 	case family == "text":
 		return []string{"lines"}
@@ -155,10 +161,12 @@ func SampleFile(f *os.File, size int64, filename string, b Budget) (*Result, err
 		return nil, ErrUnsupportedFile
 	}
 	if b.MaxSourceBytes <= 0 {
-		b = DefaultBudget()
+		b.MaxSourceBytes = DefaultMaxSourceBytes
+		b.MaxTextTokens = DefaultMaxTextTokens
+		b.MaxPDFPages = DefaultMaxPDFPages
 	}
 	mr := NewMeteredReaderAt(f, size, b.MaxSourceBytes)
-	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(filename), "."))
+	ext := policy.ReaderExtension(filepath.Ext(filename))
 
 	// Sniff magic bytes (first 512 bytes)
 	sniff := make([]byte, minInt64(512, size))
@@ -197,7 +205,13 @@ func SampleFile(f *os.File, size int64, filename string, b Budget) (*Result, err
 		} else {
 			res, err = sampleLegacyDoc(mr, b)
 		}
-	case isImageExt(ext) || (ext != "svg" && strings.HasPrefix(mimeType, "image/")):
+	case isCR3(sniff) || isRawPhoto(ext, sniff):
+		res, err = sampleRAW(mr, ext, sniff, b)
+	case isJXL(sniff):
+		res, err = sampleJXL(mr, sniff)
+	case !isHEIF(sniff) && (movieSignature(ext, sniff) || bytes.HasPrefix(sniff, []byte("\x1a\x45\xdf\xa3")) || isExpandedMediaSignature(ext, sniff)):
+		res, err = sampleOther(mr, ext, sniff, b)
+	case isHEIF(sniff) || isImageExt(ext) || (ext != "svg" && strings.HasPrefix(mimeType, "image/")):
 		res, err = sampleImage(mr, ext, b, sniff)
 	case ext == "html" || ext == "htm":
 		res, err = sampleHTML(mr, b)
@@ -207,6 +221,10 @@ func SampleFile(f *os.File, size int64, filename string, b Budget) (*Result, err
 		res, err = sampleNotebook(mr, b)
 	case ext == "eml":
 		res, err = sampleEML(mr, b)
+	case ext == "nfo":
+		res, err = sampleNFO(mr, sniff, b)
+	case ext == "xmp":
+		res, err = sampleXMP(mr, sniff, b)
 	case preferOther(ext, sniff):
 		res, err = sampleOther(mr, ext, sniff, b)
 	case isTextExt(ext) || looksLikeText(sniff):
@@ -217,6 +235,9 @@ func SampleFile(f *os.File, size int64, filename string, b Budget) (*Result, err
 
 	if err != nil {
 		return nil, err
+	}
+	if b.FFmpegPath != "" && !b.ImageMetadataOnly {
+		addMediaPreview(mr, res, b.FFmpegPath)
 	}
 	res.SourceBytesRead = mr.BytesRead()
 	if res.MimeType == "" {
@@ -272,7 +293,7 @@ func readRange(f *os.File, size int64, filename string, sel Selector, pages map[
 	}
 	// Allow up to 16 MiB metered read for explicit user/agent follow-up reads.
 	mr := NewMeteredReaderAt(f, size, 16*1024*1024)
-	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(filename), "."))
+	ext := policy.ReaderExtension(filepath.Ext(filename))
 	sniff := make([]byte, minInt64(512, size))
 	n, _ := mr.ReadAt(sniff, 0)
 	sniff = sniff[:n]
@@ -303,6 +324,12 @@ func readRange(f *os.File, size int64, filename string, sel Selector, pages map[
 		return readRTFBlocks(mr, sel.Start, sel.Count)
 	case ext == "doc":
 		return readLegacyDocBlocks(mr, sel.Start, sel.Count)
+	case ext == "svg":
+		doc, err := extractSVG(mr, sniff, false)
+		if err != nil {
+			return nil, err
+		}
+		return sliceBlocksOutput(doc.labels, sel.Start, sel.Count), nil
 	case ext == "html" || ext == "htm":
 		return readHTMLBlocks(mr, sel.Start, sel.Count)
 	default:
@@ -327,7 +354,7 @@ func FindWithPages(f *os.File, size int64, filename string, query string, maxHit
 		maxHits = 10
 	}
 	mr := NewMeteredReaderAt(f, size, 24*1024*1024)
-	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(filename), "."))
+	ext := policy.ReaderExtension(filepath.Ext(filename))
 	sniff := make([]byte, minInt64(512, size))
 	n, _ := mr.ReadAt(sniff, 0)
 	sniff = sniff[:n]
@@ -353,6 +380,12 @@ func FindWithPages(f *os.File, size int64, filename string, query string, maxHit
 		return findInRTF(mr, query, maxHits)
 	case ext == "doc":
 		return findInLegacyDoc(mr, query, maxHits)
+	case ext == "svg":
+		doc, err := extractSVG(mr, sniff, false)
+		if err != nil {
+			return nil, err
+		}
+		return searchInBlocks(doc.labels, query, maxHits), nil
 	case ext == "html" || ext == "htm":
 		return findInHTML(mr, query, maxHits)
 	default:
@@ -424,7 +457,8 @@ func isTextExt(ext string) bool {
 	switch ext {
 	case "txt", "md", "mdx", "rst", "log", "json", "jsonl", "yaml", "yml", "toml", "ini", "cfg", "conf",
 		"xml", "css", "js", "ts", "jsx", "tsx", "mjs", "cjs", "py", "go", "rs", "java", "c", "h", "cpp",
-		"hpp", "cs", "rb", "php", "pl", "sh", "bash", "zsh", "sql", "tex", "org", "svg":
+		"hpp", "cs", "rb", "php", "pl", "sh", "bash", "zsh", "sql", "tex", "org",
+		"nfo", "xmp", "srt", "vtt", "ass", "ssa", "lrc", "cue", "m3u", "m3u8", "pls":
 		return true
 	}
 	return false
@@ -432,7 +466,7 @@ func isTextExt(ext string) bool {
 
 func isImageExt(ext string) bool {
 	switch ext {
-	case "jpg", "jpeg", "png", "gif", "webp", "tif", "tiff", "psd", "bmp":
+	case "jpg", "jpeg", "png", "gif", "webp", "tif", "tiff", "psd", "bmp", "heic", "heif", "avif", "jxl":
 		return true
 	}
 	return false
