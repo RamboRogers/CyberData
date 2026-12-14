@@ -26,6 +26,16 @@ ASSETS = {
     "licenses/PDFIUM-NOTICES.txt",
     "licenses/SpaceGrotesk-OFL.txt",
     "macos/Info.plist",
+    "omarchy/CyberData.qml",
+    "omarchy/LICENSE",
+    "omarchy/Mark.qml",
+    "omarchy/NOTICE",
+    "omarchy/README.md",
+    "omarchy/cyberdata.py",
+    "omarchy/i18n/en.json",
+    "omarchy/manifest.json",
+    "omarchy/preview.png",
+
 }
 
 

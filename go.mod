@@ -5,6 +5,7 @@ go 1.27.5
 require (
 	github.com/Microsoft/go-winio v0.6.4
 	github.com/fsnotify/fsnotify v1.10.1
+	github.com/godbus/dbus/v5 v5.2.4
 	github.com/klippa-app/go-pdfium v1.21.6
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/tetratelabs/wazero v1.12.0

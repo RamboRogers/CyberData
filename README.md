@@ -46,13 +46,27 @@ If you run the standalone service, start it as your regular user. Open [CyberDat
 
 ### Omarchy
 
-This one line uses [Omarchy’s package manager](https://learn.omacom.io/2/the-omarchy-manual/66/other-packages) to install Go, builds CyberData 2.2.4 into `~/.local/bin` and starts it.
+To install CyberData 2.2.4 and start its service on Omarchy, run this one-liner.
 
 ```sh
-omarchy pkg add go && CGO_ENABLED=0 GOBIN="$HOME/.local/bin" go install -trimpath github.com/RamboRogers/cyberdata/v2/cmd/cyberdata@v2.2.4 && "$HOME/.local/bin/cyberdata" serve
+omarchy pkg add go python && CGO_ENABLED=0 GOBIN="$HOME/.local/bin" go install -trimpath github.com/RamboRogers/cyberdata/v2/cmd/cyberdata@v2.2.4 && "$HOME/.local/bin/cyberdata" serve
 ```
 
-To start it again, run `~/.local/bin/cyberdata serve`.
+For the [Omarchy Quattro bar plugin](omarchy/README.md), open a second terminal in this checkout. Install the bundled widget once with the following commands. The directory creation step protects an existing installation.
+
+```sh
+plugin="$HOME/.config/omarchy/plugins/io.github.ramborogers.cyberdata"
+omarchy plugin validate ./omarchy &&
+  mkdir -p "$(dirname "$plugin")" &&
+  mkdir "$plugin" &&
+  cp -R omarchy/. "$plugin/" &&
+  omarchy-shell shell rescanPlugins &&
+  omarchy plugin enable io.github.ramborogers.cyberdata --section right
+```
+
+Click the lens and choose **Folders** to select what to index. If the service is offline, choose **Start local service** first. Right-click the lens to search. The menu shows indexing progress and the next scan, with shortcuts to pause, resume, rescan and retry failed jobs.
+
+Remove the widget with `omarchy plugin remove io.github.ramborogers.cyberdata`. A local copy does not receive Git updates.
 
 ### Linux
 
@@ -66,6 +80,16 @@ CGO_ENABLED=0 GOBIN="$HOME/.local/bin" go install -trimpath github.com/RamboRoge
 ```
 
 For a local checkout, run `CGO_ENABLED=0 GOBIN="$HOME/.local/bin" go install -trimpath ./cmd/cyberdata` from the repository root instead of the first command. Linux stores the index in `~/.local/state/cyberdata`.
+
+#### Linux system tray
+
+From this checkout, build the Linux binary with the local command above. On desktops with a StatusNotifierItem host (including Waybar with its tray enabled), run the following in your graphical session.
+
+```sh
+"$HOME/.local/bin/cyberdata" tray --start
+```
+
+The tray attaches to a running local service or starts one and stops it when you quit. An independently started service stays running. Omit `--start` to connect without launching the service, or add `--port 9000` to use another local dashboard port. For automatic startup, add the command to your desktop’s login applications. The Quattro widget works on its own. The separate `tray` command requires a newer build than the 2.2.4 archives.
 
 ### Windows
 

@@ -68,7 +68,10 @@ if __name__ == "__main__":
             shutil.unpack_archive(archive, tmp)
             exe = "cyberdata.exe" if host[0] == "windows" else "cyberdata"
             binary = Path(tmp) / f"CyberData-{host[0]}-{host[1]}" / exe
-            for check in ("test-service.py", "test-remote.py"):
+            checks = ["test-service.py", "test-remote.py"]
+            if host[0] == "linux":
+                checks.append("test-omarchy.py")
+            for check in checks:
                 subprocess.run([sys.executable, ROOT / "scripts" / check, binary], check=True)
         sums = Path(tmp) / "SHA256SUMS"
         sums.write_bytes("".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n"

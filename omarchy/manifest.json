@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.ramborogers.cyberdata",
+  "name": "CyberData",
+  "version": "1.0.0",
+  "author": "Matthew Rogers",
+  "description": "Search local documents, monitor indexing and control scans from the Omarchy bar.",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "CyberData.qml" },
+  "barWidget": {
+    "displayName": "CyberData",
+    "description": "Local document search and indexing controls",
+    "category": "Tools",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

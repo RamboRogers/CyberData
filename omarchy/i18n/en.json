@@ -1,0 +1,21 @@
+{
+  "search": "Search Documents",
+  "folders": "Folders",
+  "activity": "Activity",
+  "schedules": "Schedules",
+  "connect": "AI Connect",
+  "system": "Models & System",
+  "pause": "Pause indexing",
+  "resume": "Resume indexing",
+  "retry": "Retry failed jobs",
+  "scan": "Scan all folders",
+  "start": "Start local service",
+  "refresh": "Refresh",
+  "starting": "Starting…",
+  "checking": "Checking service…",
+  "failed": "Check that Python 3 and the CyberData plugin are installed.",
+  "pause-15": "15 min",
+  "pause-60": "1 hr",
+  "pause-240": "4 hr",
+  "pause-1440": "24 hr"
+}

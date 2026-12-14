@@ -8,7 +8,7 @@ CyberData is licensed under the [Apache License, Version 2.0](LICENSE). See [NOT
 
 | Component | Terms |
 | --- | --- |
-| Go, golang.org/x packages, fsnotify, google/uuid, bigfft, uritemplate, modernc.org packages | BSD-style licenses, with separate component notices for translated libraries and public-domain SQLite |
+| Go, golang.org/x packages, fsnotify, godbus/dbus, google/uuid, bigfft, uritemplate, modernc.org packages | BSD-style licenses, with separate component notices for translated libraries and public-domain SQLite |
 | go-humanize, jsonschema-go, go-pdfium, go-isatty, go-strftime, go-winio, Segment packages | MIT |
 | Model Context Protocol Go SDK, yaml.v3 | MIT and Apache-2.0, by component |
 | go-commons-pool/v2, wazero | Apache-2.0 |

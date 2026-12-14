@@ -48,6 +48,11 @@ func main() {
 			fmt.Fprintf(os.Stderr, "cyberdata serve: %v\n", err)
 			os.Exit(1)
 		}
+	case "tray":
+		if err := runTray(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "cyberdata tray: %v\n", err)
+			os.Exit(1)
+		}
 	case "mcp":
 		if err := runMCP(os.Args[2:]); err != nil {
 			fmt.Fprintf(os.Stderr, "cyberdata mcp: %v\n", err)
@@ -71,13 +76,13 @@ func usage() {
 Usage:
   cyberdata serve [--config FILE] [--listen 127.0.0.1:8766] [--state-dir DIR] [--socket ENDPOINT]
   cyberdata serve --headless HOST
-  cyberdata mcp stdio [--socket ENDPOINT]
+%s  cyberdata mcp stdio [--socket ENDPOINT]
   cyberdata keygen
   cyberdata version
 
 Use --headless with CYBERDATA_ADMIN_KEY for HTTPS administration on 8768 and
 MCP on 8767. Manage scoped MCP keys in Remote access. Both listeners are opt-in.
-`, version.Current)
+`, version.Current, trayUsage)
 }
 
 func adminCredential(cfg config.RemoteAdminConfig) (string, error) {
