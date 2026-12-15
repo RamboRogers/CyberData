@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "io.github.ramborogers.cyberdata",
   "name": "CyberData",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "author": "Matthew Rogers",
-  "description": "Search local documents, monitor indexing and control scans from the Omarchy bar.",
+  "description": "Unlock your Documents folder for AI. Search from the Omarchy bar. Hermes, Codex and Claude Code can use a compact local index to find files, then read the originals to cite exact pages, rows or slides. You choose the folders. Access is read-only.",
   "kinds": ["bar-widget"],
   "entryPoints": { "barWidget": "CyberData.qml" },
   "barWidget": {
     "displayName": "CyberData",
-    "description": "Local document search and indexing controls",
+    "description": "Search your files, connect AI agents and control local indexing from the Omarchy bar.",
     "category": "Tools",
     "allowMultiple": false,
     "defaultSection": "right"

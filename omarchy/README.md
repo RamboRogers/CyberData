@@ -1,12 +1,47 @@
 # CyberData for Omarchy
 
-Open document search from the bar and see what [CyberData](https://github.com/RamboRogers/CyberData) is indexing. Click the lens to see file and folder counts, running and failed jobs, and the next scan. Right-click it to jump straight to search when connected.
+**Unlock your Documents folder for AI.** Give Hermes, Codex and Claude Code read-only access to the folders you choose. Search them yourself from the Omarchy bar, or ask your agent a question and have it cite the original page, spreadsheet row or slide.
 
-![CyberData indexing controls in the Omarchy bar](preview.png)
+[Watch the 60-second demo](https://github.com/RamboRogers/CyberData/blob/main/docs/media/cyberdata-overview.mp4) · [Read the whitepaper](https://github.com/RamboRogers/CyberData/blob/main/WHITEPAPER.md) · [Install on Omarchy](#installation) · [CyberData on GitHub](https://github.com/RamboRogers/CyberData)
+
+## The phone number is on page four
+
+> What did I pay for my roof replacement, and who do I call for warranty service? Is it still covered?
+
+CyberData previewed **only the first three pages** of the invoice. Hermes found the file, checked the **$18,750** payment on [page 1](https://raw.githubusercontent.com/RamboRogers/CyberData/v2.2.4/docs/demo/Roof%20Replacement%202024.pdf#page=1), then searched the original PDF for “Warranty desk.” On [page 4](https://raw.githubusercontent.com/RamboRogers/CyberData/v2.2.4/docs/demo/Roof%20Replacement%202024.pdf#page=4) it found the number **(813) 555-0142** and the workmanship warranty end date, **May 14, 2034**.
+
+[![Hermes cites the invoice and warranty beside the original document.](https://raw.githubusercontent.com/RamboRogers/CyberData/v2.2.4/docs/media/hermes-answer.png)](https://github.com/RamboRogers/CyberData/blob/main/docs/overview.md)
+
+The [demo](https://github.com/RamboRogers/CyberData/blob/main/docs/overview.md#how-the-demo-was-verified) uses a fictional invoice, real local MCP calls and scripted model responses.
+
+## Index to locate, read to verify
+
+[CyberData](https://github.com/RamboRogers/CyberData) keeps a compact map of your files in one local SQLite database. You can start searching by name as soon as files appear, without waiting for a model to process every page.
+
+- **A 4,000-page PDF gets the same three-page preview budget as a four-page invoice.** By default, CyberData samples the opening pages. With embeddings enabled, each index stores at most two vectors per file, one for its name and one for its summary.
+- **Find the file even when you forget its name.** Combine keyword and exact filename matches with optional search by meaning. Each file gets one result that shows why it matched and how much CyberData previewed.
+- **Check the original before quoting it.** An agent can search beyond the preview and read a specific page, row, slide or line. If the file changes between inspection and reading, CyberData requires the agent to inspect the new revision.
+- **Keep private folders out of reach.** Include home repairs and exclude tax records. CyberData’s read-only Model Context Protocol (MCP) tools cannot change your files or run shell commands. Choose local indexing models and a local agent model to keep the entire workflow on your machine. Cloud models can receive permitted content.
+
+The [whitepaper](https://github.com/RamboRogers/CyberData/blob/main/WHITEPAPER.md) explains the tradeoff. A short preview can miss a term buried deep in a document. Once you find a likely file, you can search the original for that term.
+
+## Try it from the Omarchy bar
+
+![CyberData’s lens menu with search, folder access, AI Connect, the next scan and timed pause controls](preview.png)
+
+1. **Click the lens → Folders.** Add a folder containing the [sample invoice](https://raw.githubusercontent.com/RamboRogers/CyberData/v2.2.4/docs/demo/Roof%20Replacement%202024.pdf).
+2. **Right-click the lens** to open search. Choose **Keyword**, search for `roof replacement`, then use **Find in File** for `Warranty desk`. Open page 4. You can do this without an API key or model download.
+3. **Click the lens → AI Connect.** Choose Hermes Agent, Codex or Claude Code, review the proposed changes and test the connection. Start a fresh conversation and ask the roof question above. Ask for page citations so you can check the answer.
+
+The lens shows whether indexing is running, paused or needs attention. Check the next scan, pause during a meeting, retry failed jobs or open **Models & System** to choose which models can process your files.
+
+CyberData also searches [photo, video and audio metadata](https://github.com/RamboRogers/CyberData/blob/main/docs/MEDIA.md). For files on a NAS, the service supports [remote MCP with per-agent folder access](https://github.com/RamboRogers/CyberData/blob/main/docs/REMOTE_MCP.md). This widget controls the local dashboard.
 
 ## Installation
 
 Requires Omarchy Quattro with its Quickshell bar, Git, Python 3.10 or later (standard library only), a browser and a separately installed CyberData service. The plugin does not download or install software. It connects to the dashboard at `127.0.0.1:8766`.
+
+Already running CyberData? [Install just the widget](#install-the-widget). Otherwise, verify the Linux service first.
 
 ### Verify the CyberData 2.2.4 companion
 
@@ -70,5 +105,7 @@ omarchy plugin remove io.github.ramborogers.cyberdata
 Removal leaves CyberData, its settings and your index intact.
 
 ## License
+
+Built by [Matthew Rogers](https://github.com/RamboRogers) · [@matthewrogers](https://x.com/matthewrogers)
 
 Copyright 2026 Matthew Rogers. Licensed under [Apache 2.0](LICENSE).
