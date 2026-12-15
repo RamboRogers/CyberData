@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.ramborogers.cyberdata",
   "name": "CyberData",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "Matthew Rogers",
   "description": "Search local documents, monitor indexing and control scans from the Omarchy bar.",
   "kinds": ["bar-widget"],

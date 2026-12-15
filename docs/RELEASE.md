@@ -28,6 +28,35 @@ The **Standalone service** workflow runs `scripts/build-standalone.py --test-nat
 
 Use a clean checkout of the intended revision for release builds. Before publishing, verify each checksum, extract the archive and run [the service test](GUIDE.md#verification) on the target OS using the extracted executable. From the extracted directory, start the dashboard with `./cyberdata serve` on Linux or `.\cyberdata.exe serve` in PowerShell. Keep the executable at a stable path for AI Connect.
 
+### Verify standalone build provenance
+
+The [Standalone service workflow](../.github/workflows/platforms.yml) signs GitHub build provenance for the four tested archives on main and version tags (`v*`). A manual run on those refs also signs. Pull requests have read-only build jobs. A separate signing job downloads the archives from the same run after every native test passes. It never executes them. The workflow does not create releases or replace assets.
+
+Use the exact archives from one successful run for releases starting with 2.2.5. Keep their original names and bytes. With a recent authenticated GitHub CLI, run the following from a checkout with the reviewed release tag available. Set `run` to the workflow run ID. Confirm that the commit matches the reviewed source before proceeding.
+
+```bash
+set -eu
+tag=v2.2.5
+repo=RamboRogers/CyberData
+commit=$(git rev-parse "$tag^{commit}")
+: "${run:?Set run to the successful Standalone service run ID}"
+test "$(gh run view "$run" -R "$repo" --json conclusion --jq .conclusion)" = success
+test "$(gh run view "$run" -R "$repo" --json headSha --jq .headSha)" = "$commit"
+dir=$(mktemp -d)
+for artifact in CyberData-{Linux,Windows}-{X64,ARM64}; do
+  gh run download "$run" -R "$repo" --name "$artifact" --dir "$dir"
+done
+cd "$dir"
+for archive in CyberData-linux-{amd64,arm64}.tar.gz CyberData-windows-{amd64,arm64}.zip; do
+  gh attestation verify "$archive" --repo "$repo" --source-digest "$commit" \
+    --signer-workflow "$repo/.github/workflows/platforms.yml" --deny-self-hosted-runners
+done
+shasum -a 256 CyberData-linux-*.tar.gz CyberData-windows-*.zip > SHA256SUMS
+pwd
+```
+
+Stop on any failure. Include the source archive in the final checksum file and verify the published downloads with the same attestation command. Locally repackaged files have different digests. The source archive and notarized macOS DMG have separate release steps. For existing 2.2.4 Linux binaries use the [reproducible build instructions](../omarchy/README.md#verify-the-cyberdata-224-companion).
+
 ## CyberData 2.2.4 for macOS
 
 The [CyberData 2.2.4 release](https://github.com/RamboRogers/CyberData/releases/tag/v2.2.4) includes a menu bar app, local service, dashboard and PDF reader for Apple silicon Macs running macOS 13 or later. CyberData is licensed under the [Apache License, Version 2.0](../LICENSE). The optional CyberData Search skill has its own version, 1.0.0.

@@ -35,7 +35,7 @@ ASSETS = {
     "omarchy/i18n/en.json",
     "omarchy/manifest.json",
     "omarchy/preview.png",
-
+    "omarchy/verify-linux.sh",
 }
 
 

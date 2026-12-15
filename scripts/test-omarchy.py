@@ -31,6 +31,25 @@ class Redirect(BaseHTTPRequestHandler):
         pass
 
 
+class SlowResponse(BaseHTTPRequestHandler):
+    paths = []
+
+    def do_GET(self):
+        self.paths.append(self.path)
+        self.send_response(200)
+        self.end_headers()
+        # Keep the socket active past the helper's overall deadline.
+        try:
+            for _ in range(60):
+                self.wfile.write(b" ")
+                time.sleep(0.5)
+        except ConnectionError:
+            pass
+
+    def log_message(self, *args):
+        pass
+
+
 def check(binary, home):
     env = dict(os.environ, HOME=str(home), CYBERDATA_SOCKET="", CYBERDATA_STATE_DIR=str(home / "state"),
                XDG_CACHE_HOME=str(home / "cache"), BINARY=str(binary),
@@ -56,6 +75,19 @@ def check(binary, home):
         try:
             assert call("pause", server.server_port)["error"]
             assert Redirect.paths == ["/api/session", "/api/status"], Redirect.paths
+        finally:
+            server.shutdown()
+            thread.join()
+
+    with HTTPServer(("127.0.0.1", 0), SlowResponse) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            started = time.monotonic()
+            result = call("pause", server.server_port)
+            assert time.monotonic() - started < 14, result
+            assert not result["online"] and "timed out" in result["error"], result
+            assert SlowResponse.paths == ["/api/session"], SlowResponse.paths
         finally:
             server.shutdown()
             thread.join()
@@ -99,7 +131,7 @@ def check(binary, home):
                 time.sleep(0.1)
             else:
                 raise RuntimeError("Disposable service did not exit")
-    print("Omarchy status, redirects, service startup, timed pause, resume, scan and retry passed")
+    print("Omarchy status, redirects, slow-response deadline, service startup, timed pause, resume, scan and retry passed")
 
 
 if __name__ == "__main__":

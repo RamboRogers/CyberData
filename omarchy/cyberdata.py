@@ -10,11 +10,13 @@ import json
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
 
 HOST = "127.0.0.1"
+DEADLINE_SECONDS = 10
 ACTIONS = {
     "pause": ("pause", {"paused": True}),
     "resume": ("pause", {"paused": False}),
@@ -111,6 +113,14 @@ def start(port):
     raise OSError()
 
 
+class DeadlineExceeded(Exception):
+    """Abort the entire command, including any follow-up status request."""
+
+
+def expire(signum, frame):
+    raise DeadlineExceeded()
+
+
 def run(args):
     offline = dict(online=False, headline="Offline", inventory="", jobs="Start CyberData or check the dashboard port.",
                    schedule="", paused=False, failures=0, folders=0, scanning=False, attention=True, error="")
@@ -119,6 +129,18 @@ def run(args):
         return dict(offline, error="Invalid command or port.")
     action, port = args[0], int(args[1])
     offline["inventory"] = f"{HOST}:{port}"
+    # The socket timeout alone resets whenever a slow server sends another byte.
+    signal.signal(signal.SIGALRM, expire)
+    signal.alarm(DEADLINE_SECONDS)
+    try:
+        return execute(action, port, offline)
+    except DeadlineExceeded:
+        return dict(offline, error="CyberData timed out. Refresh to check its status.")
+    finally:
+        signal.alarm(0)
+
+
+def execute(action, port, offline):
     if action == "start":
         try:
             return start(port)

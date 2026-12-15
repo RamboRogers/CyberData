@@ -42,6 +42,8 @@ The useful detail is on the **first page CyberData didn’t preview**. The index
 
 The Linux and Windows archives include the standalone service, browser dashboard, PDF reader, local MCP relay and sample invoice. They are unsigned. Verify your download against [SHA256SUMS](https://github.com/RamboRogers/CyberData/releases/download/v2.2.4/SHA256SUMS) before extracting it.
 
+For Linux 2.2.4, [compare the executable with a fresh build of the pinned source](https://github.com/RamboRogers/omarchy-cyberdata#verify-the-cyberdata-224-companion). For Linux and Windows archives from the [attested workflow](docs/RELEASE.md#verify-standalone-build-provenance), check GitHub provenance before extracting. For example, run `gh attestation verify CyberData-linux-amd64.tar.gz --repo RamboRogers/CyberData`. The 2.2.4 downloads predate these attestations.
+
 If you run the standalone service, start it as your regular user. Open [CyberData](http://127.0.0.1:8766/#folders) and leave the terminal open. **Ctrl+C** stops the service and keeps your index.
 
 ### Omarchy
