@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -23,7 +25,13 @@ import (
 
 func modelDashboard(t *testing.T) func(method, path, body string, want int) []byte {
 	t.Helper()
-	st, err := store.Open(filepath.Join(t.TempDir(), "models.db"))
+	call, _ := openModelDashboard(t, filepath.Join(t.TempDir(), "models.db"))
+	return call
+}
+
+func openModelDashboard(t *testing.T, path string) (func(method, path, body string, want int) []byte, *store.Store) {
+	t.Helper()
+	st, err := store.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +54,7 @@ func modelDashboard(t *testing.T) func(method, path, body string, want int) []by
 			t.Fatal("disclosed API key")
 		}
 		return rec.Body.Bytes()
-	}
+	}, st
 }
 
 func TestModelOperatorChecks(t *testing.T) {
@@ -55,7 +63,7 @@ func TestModelOperatorChecks(t *testing.T) {
 	s.registerModelRoutes(mux)
 	for _, route := range []struct{ method, path string }{
 		{"POST", ""}, {"POST", "/discover"}, {"POST", "/test"}, {"POST", "/1/test"},
-		{"POST", "/1/activate"}, {"PUT", "/chain"}, {"PUT", "/1/limits"}, {"DELETE", "/1"},
+		{"POST", "/1/activate"}, {"PUT", "/chain"}, {"PUT", "/1/credentials"}, {"PUT", "/1/limits"}, {"DELETE", "/1"},
 	} {
 		req := httptest.NewRequest(route.method, "/api/models"+route.path, nil)
 		rec := httptest.NewRecorder()
@@ -154,7 +162,7 @@ func TestModelDiscoveryAndProbe(t *testing.T) {
 	defer provider.Close()
 
 	base := fmt.Sprintf(`{"role":"embeddings","adapter":"openai_embeddings","endpoint":%q`, provider.URL)
-	for _, extra := range []string{`"api_key_env":"HOME"`, `"api_key":"private-value"`, `"api_key_env":"CYBERDATA_MODEL_private-value"`, `"options":{"api_key_env":"HOME"}`} {
+	for _, extra := range []string{`"api_key_env":"HOME"`, `"api_key":"private-value","api_key_env":"CYBERDATA_MODEL_KEY"`, `"api_key":"private-value\n"`, `"api_key_env":"CYBERDATA_MODEL_private-value"`, `"options":{"api_key_env":"HOME"}`} {
 		for _, path := range []string{"", "/test", "/discover"} {
 			call("POST", path, base+`,"model_id":"encoder",`+extra+"}", 400)
 		}
@@ -251,4 +259,99 @@ func TestModelChainRoutes(t *testing.T) {
 	check(1)
 	call("DELETE", "/1", "", 200)
 	check(0)
+}
+
+func TestSavedAPIKey(t *testing.T) {
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer private-value" {
+			t.Error("missing saved bearer token")
+			w.WriteHeader(401)
+			return
+		}
+		if r.URL.Path == "/v1/models" {
+			fmt.Fprint(w, `{"data":[{"id":"encoder"},{"id":"private-value"}]}`)
+			return
+		}
+		fmt.Fprint(w, `{"data":[{"index":0,"embedding":[1,0,0]}]}`)
+	}))
+	defer provider.Close()
+	path := filepath.Join(t.TempDir(), "models.db")
+	call, st := openModelDashboard(t, path)
+	base := fmt.Sprintf(`{"role":"embeddings","adapter":"openai_embeddings","endpoint":%q,"model_id":"encoder",`, provider.URL)
+	draft := base + `"api_key":"private-value"}`
+	call("POST", "/discover", draft, 200)
+	call("POST", "/test", draft, 200)
+	var saved struct {
+		RowID  int64 `json:"profile_rowid"`
+		HasKey bool  `json:"has_api_key"`
+	}
+	if err := json.Unmarshal(call("POST", "", draft, 201), &saved); err != nil || !saved.HasKey {
+		t.Fatal("expected saved API key indicator", err)
+	}
+	if runtime.GOOS != "windows" {
+		for _, suffix := range []string{"", "-wal", "-shm"} {
+			info, err := os.Stat(path + suffix)
+			if err != nil || info.Mode().Perm()&0077 != 0 {
+				t.Fatalf("database file %q must be private: %v", suffix, err)
+			}
+		}
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	call, _ = openModelDashboard(t, path)
+	if !bytes.Contains(call("GET", "", "", 200), []byte(`"has_api_key":true`)) {
+		t.Fatal("missing saved key after restart")
+	}
+	if !bytes.Contains(call("POST", fmt.Sprintf("/%d/test", saved.RowID), "", 200), []byte(`"ok":true`)) {
+		t.Fatal("saved model test failed")
+	}
+	ref := fmt.Sprintf(`"api_key_profile_rowid":%d}`, saved.RowID)
+	for _, route := range []string{"/discover", "/test", ""} {
+		call("POST", route, strings.Replace(base, provider.URL, "https://other.invalid", 1)+ref, 400)
+		call("POST", route, base+`"api_key":"private-value",`+ref, 400)
+		want := 200
+		if route == "" {
+			want = 201
+		}
+		call("POST", route, base+ref, want)
+	}
+	call("DELETE", fmt.Sprintf("/%d", saved.RowID), "", 200)
+	call("POST", "/test", base+ref, 404)
+}
+
+func TestEditExistingModelKey(t *testing.T) {
+	t.Setenv("CYBERDATA_MODEL_TOKEN", "private-value")
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer private-value" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		fmt.Fprint(w, `{"data":[{"index":0,"embedding":[1,0,0]}]}`)
+	}))
+	defer provider.Close()
+	call := modelDashboard(t)
+	var p store.ModelProfile
+	if err := json.Unmarshal(call("POST", "", fmt.Sprintf(`{"role":"embeddings","adapter":"openai_embeddings","endpoint":%q,"model_id":"existing","placement":"primary"}`, provider.URL), 201), &p); err != nil {
+		t.Fatal(err)
+	}
+	path := fmt.Sprintf("/%d", p.ProfileRowID)
+	probe := func(want bool) {
+		t.Helper()
+		var res models.TestResult
+		if err := json.Unmarshal(call("POST", path+"/test", "", 200), &res); err != nil || res.OK != want {
+			t.Fatalf("probe: %+v %v", res, err)
+		}
+	}
+	probe(false)
+	for _, bad := range []string{`"api_key":""`, `"api_key_env":"HOME"`, `"api_key":"bad key"`, `"api_key":"private-value","clear":true`, `"clear":false`, `"endpoint":"https://other.invalid"`} {
+		call("PUT", path+"/credentials", `{"config_revision":2,`+bad+"}", 400)
+	}
+	call("PUT", path+"/credentials", `{"config_revision":2,"api_key":"private-value"}`, 200)
+	call("PUT", path+"/credentials", `{"config_revision":2,"clear":true}`, 409)
+	probe(true)
+	call("PUT", path+"/credentials", `{"config_revision":3,"api_key_env":"CYBERDATA_MODEL_TOKEN"}`, 200)
+	probe(true)
+	call("PUT", path+"/credentials", `{"config_revision":4,"clear":true}`, 200)
+	probe(false)
 }

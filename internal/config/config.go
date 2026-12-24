@@ -140,9 +140,23 @@ type ModelProfileConfig struct {
 	Model      string         `yaml:"model"`
 	Revision   string         `yaml:"revision"`
 	Modalities []string       `yaml:"modalities"`
+	APIKey     string         `yaml:"api_key" json:"-"`
 	APIKeyEnv  string         `yaml:"api_key_env"`
 	Limits     map[string]any `yaml:"limits"`
 	Options    map[string]any `yaml:"options"`
+}
+
+// ValidModelAPIKey checks that a literal key is safe to send as a bearer token.
+func ValidModelAPIKey(key string) bool {
+	if len(key) == 0 || len(key) > 4096 {
+		return false
+	}
+	for i := range len(key) {
+		if key[i] < '!' || key[i] > '~' {
+			return false
+		}
+	}
+	return true
 }
 
 func DefaultStateDir() string {

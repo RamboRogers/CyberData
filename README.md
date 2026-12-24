@@ -8,11 +8,11 @@ In the roof warranty demo, CyberData indexes the first three pages. **The phone 
 
 Give Hermes Agent, Codex, Claude Code or Claude Desktop read-only search over the private files you choose. CyberData builds one local index on macOS, Linux or Windows. You can run search, embeddings and summaries on your own machine.
 
-**[Download CyberData 2.2.4 for Mac](https://github.com/RamboRogers/CyberData/releases/download/v2.2.4/CyberData-2.2.4-macOS-arm64.dmg)** · Signed and notarized · Apple silicon · macOS 13 or later · [DMG checksum](https://github.com/RamboRogers/CyberData/releases/download/v2.2.4/CyberData-2.2.4-macOS-arm64.dmg.sha256)
+**[Download CyberData 2.2.5 for Mac](https://github.com/RamboRogers/CyberData/releases/download/v2.2.5/CyberData-2.2.5-macOS-arm64.dmg)** · Signed and notarized · Apple silicon · macOS 13 or later · [DMG checksum](https://github.com/RamboRogers/CyberData/releases/download/v2.2.5/CyberData-2.2.5-macOS-arm64.dmg.sha256)
 
 **CyberData 2.2.4 for Linux and Windows** · [Linux x64](https://github.com/RamboRogers/CyberData/releases/download/v2.2.4/CyberData-linux-amd64.tar.gz) · [Linux ARM64](https://github.com/RamboRogers/CyberData/releases/download/v2.2.4/CyberData-linux-arm64.tar.gz) · [Windows x64](https://github.com/RamboRogers/CyberData/releases/download/v2.2.4/CyberData-windows-amd64.zip) · [Windows ARM64](https://github.com/RamboRogers/CyberData/releases/download/v2.2.4/CyberData-windows-arm64.zip) · [Archive checksums](https://github.com/RamboRogers/CyberData/releases/download/v2.2.4/SHA256SUMS)
 
-[Omarchy one-liner](#omarchy) · [Linux](#linux) · [Remote MCP on a NAS](#remote-mcp-on-a-nas) · [Windows](#windows) · [macOS](#macos) · [Build from source](#install) · [Release notes](https://github.com/RamboRogers/CyberData/releases/tag/v2.2.4) · [Source archive](https://github.com/RamboRogers/CyberData/releases/download/v2.2.4/CyberData-2.2.4-source.tar.gz)
+[Omarchy one-liner](#omarchy) · [Linux](#linux) · [Remote MCP on a NAS](#remote-mcp-on-a-nas) · [Windows](#windows) · [macOS](#macos) · [Build from source](#install) · [Release notes](https://github.com/RamboRogers/CyberData/releases/tag/v2.2.5) · [Source archive](https://github.com/RamboRogers/CyberData/releases/download/v2.2.5/CyberData-2.2.5-source.tar.gz)
 
 Built by **Matthew Rogers** · [@matthewrogers on X](https://x.com/matthewrogers) · [RamboRogers on GitHub](https://github.com/RamboRogers)
 
@@ -103,7 +103,7 @@ To restart the source build, run `& "$env:LOCALAPPDATA\Programs\CyberData\cyberd
 
 ### macOS
 
-On an Apple silicon Mac running macOS 13 or later, download the [signed and notarized DMG](https://github.com/RamboRogers/CyberData/releases/download/v2.2.4/CyberData-2.2.4-macOS-arm64.dmg) and [verify its separate checksum](docs/RELEASE.md#install-from-a-release). Open the DMG, drag CyberData into Applications and launch it. Choose **Start Local Service** from the menu bar if needed.
+On an Apple silicon Mac running macOS 13 or later, download the [signed and notarized DMG](https://github.com/RamboRogers/CyberData/releases/download/v2.2.5/CyberData-2.2.5-macOS-arm64.dmg) and [verify its separate checksum](docs/RELEASE.md#install-from-a-release). Open the DMG, drag CyberData into Applications and launch it. Choose **Start Local Service** from the menu bar if needed.
 
 To run the standalone service from source, use [Go 1.27.5 or newer](go.mod) from the repository root.
 
@@ -183,7 +183,7 @@ The dashboard accepts a server address or a full endpoint URL. These are example
 - **Embeddings** let you search by meaning. CyberData embeds filenames and permitted summaries separately, so it can explain which one matched.
 - **Summarizer** helps identify files with unhelpful names. Enable image support only for a vision-capable model if you want help reading scans.
 
-Open [**Models & System**](http://127.0.0.1:8766/#system), choose **Add model** and enter your server URL, such as `http://127.0.0.1:8000`. Choose **Find models** or enter the exact model ID. Use **Test connection** with synthetic input before saving your first **Primary** for either role.
+Open [**Models & System**](http://127.0.0.1:8766/#system), choose **Add model** and enter your server URL, such as `http://127.0.0.1:8000`. If your server requires authentication, open **API key settings** and paste the key or enter an environment variable name. CyberData saves pasted keys in plain text in its local SQLite database without using Keychain. Choose **Find models** or enter the exact model ID. Use **Test connection** with synthetic input before saving your first **Primary** for either role.
 
 Add optional fallbacks in the order you want to try them. **Each embedding fallback builds its own index**, so it can receive filenames and permitted summaries even when the primary is healthy. Review each destination in **Folders**. [Set up API keys, change priorities or remove models](docs/GUIDE.md#manage-models).
 

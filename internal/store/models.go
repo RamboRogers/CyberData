@@ -9,8 +9,51 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"os"
+	"runtime"
 	"slices"
 )
+
+// Existing state directories may predate the private directory default. Limit
+// access to the database and live SQLite sidecars before writing a literal key.
+func (s *Store) protectModelKeys() error {
+	if s.dbPath == ":memory:" || runtime.GOOS == "windows" {
+		return nil
+	}
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		path := s.dbPath + suffix
+		info, err := os.Lstat(path)
+		if suffix != "" && errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return errors.New("saving an API key requires regular database files")
+		}
+		if info.Mode().Perm()&0077 != 0 {
+			if err := os.Chmod(path, 0600); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// MarshalJSON protects dashboard and operator MCP responses. SQLite persists
+// Options separately, so model requests can still use the original credential.
+func (p ModelProfile) MarshalJSON() ([]byte, error) {
+	type profile ModelProfile
+	key, _ := p.Options["api_key"].(string)
+	p.Options = maps.Clone(p.Options)
+	delete(p.Options, "api_key")
+	return json.Marshal(struct {
+		profile
+		HasAPIKey bool `json:"has_api_key"`
+	}{profile(p), key != ""})
+}
 
 // ModelChain returns approved destinations in dispatch order, primary first.
 // An empty role returns both chains, grouped by role.
@@ -130,6 +173,11 @@ func (s *Store) AddModelProfile(ctx context.Context, expectedRev int64, p ModelP
 		return ModelProfile{}, err
 	}
 	_, err = s.UpdateSettings(ctx, expectedRev, actor, "add_model_"+placement, p.ProfileID, func(tx *sql.Tx) error {
+		if key, _ := p.Options["api_key"].(string); key != "" {
+			if err := s.protectModelKeys(); err != nil {
+				return fmt.Errorf("restrict database access before saving an API key: %w", err)
+			}
+		}
 		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(profile_revision),0)+1 FROM model_profiles WHERE role=? AND profile_id=?`, p.Role, p.ProfileID).Scan(&p.ProfileRevision); err != nil {
 			return err
 		}
@@ -265,4 +313,36 @@ func (s *Store) ActiveGrant(ctx context.Context, rootID string, profileID int64)
 	err := s.db.QueryRowContext(ctx, `SELECT g.max_payload FROM root_model_grants g
 		JOIN model_routes USING(profile_rowid) WHERE g.root_id=? AND g.profile_rowid=?`, rootID, profileID).Scan(&payload)
 	return payload, err
+}
+
+// SetModelCredentials replaces only the authentication options of an approved
+// profile. Empty values clear authentication. The caller validates the key or
+// environment variable name according to its access policy.
+func (s *Store) SetModelCredentials(ctx context.Context, expectedRev, id int64, key, env, actor string) (int64, error) {
+	if expectedRev <= 0 {
+		return 0, errors.New("provide the current configuration revision")
+	}
+	if key != "" && env != "" {
+		return 0, errors.New("choose only one API key source")
+	}
+	return s.UpdateSettings(ctx, expectedRev, actor, "set_model_credentials", fmt.Sprintf("profile:%d", id), func(tx *sql.Tx) error {
+		if key != "" {
+			if err := s.protectModelKeys(); err != nil {
+				return fmt.Errorf("restrict database access before saving an API key: %w", err)
+			}
+		}
+		// JSON Merge Patch removes fields whose patch value is null.
+		res, err := tx.ExecContext(ctx, `UPDATE model_profiles
+			SET options_json=json_patch(options_json, json_object(
+				'api_key', NULLIF(?, ''), 'api_key_env', NULLIF(?, '')))
+			WHERE profile_rowid=? AND approved`, key, env, id)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err == nil && n == 0 {
+			return ErrNotFound
+		}
+		return err
+	})
 }

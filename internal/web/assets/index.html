@@ -746,10 +746,26 @@
         <p class="model-hint" id="model-url-hint"></p>
         <details id="model-auth">
           <summary>API key settings (optional)</summary>
-          <label class="field-block">Environment variable name
-            <input type="text" id="model-key-env" class="text-input mono" spellcheck="false" placeholder="CYBERDATA_MODEL_API_KEY" pattern="CYBERDATA_MODEL_[A-Z0-9_]+" title="Start with CYBERDATA_MODEL_ and use only uppercase letters, digits and underscores" aria-describedby="model-key-hint">
+          <label class="field-block">Key source
+            <select id="model-key-source" class="select-input">
+              <option value="direct">Enter API key</option>
+              <option value="env">Environment variable</option>
+              <option value="saved" disabled hidden>Reuse saved API key</option>
+              <option value="none">No API key</option>
+            </select>
           </label>
-          <p id="model-key-hint">Set the key in the CyberData service environment before starting it. Enter only the variable name beginning with <code>CYBERDATA_MODEL_</code>. Never paste a key here or in the URL.</p>
+          <div id="model-key-direct">
+            <label class="field-block">API key
+              <input type="password" id="model-key" class="text-input mono" autocomplete="off" spellcheck="false" placeholder="Paste your API key" aria-describedby="model-key-storage">
+            </label>
+          </div>
+          <p id="model-key-storage">CyberData saves the key in plain text in its local database. Anyone with access to the database or its backups can read it.</p>
+          <div id="model-key-variable" class="hidden">
+            <label class="field-block">Environment variable name
+              <input type="text" id="model-key-env" class="text-input mono" spellcheck="false" placeholder="CYBERDATA_MODEL_API_KEY" pattern="CYBERDATA_MODEL_[A-Z0-9_]+" title="Start with CYBERDATA_MODEL_ and use only uppercase letters, digits and underscores" aria-describedby="model-key-hint" disabled>
+            </label>
+            <p id="model-key-hint">Set the variable in the CyberData service environment before startup. Enter only its name beginning with <code>CYBERDATA_MODEL_</code>.</p>
+          </div>
         </details>
         <div class="field-block">
           <label for="model-id" id="model-id-label">Model ID</label>
@@ -787,6 +803,37 @@
         <button type="button" class="btn btn-secondary" id="model-test">Test connection</button>
         <button type="button" class="btn btn-secondary" data-close-modal="modal-add-model">Cancel</button>
         <button type="submit" class="btn btn-primary" id="model-save">Save model</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog class="modal" id="modal-model-credentials" aria-labelledby="model-credentials-title">
+    <form class="modal-card" id="model-credentials-form" autocomplete="off">
+      <header class="modal-head"><h2 id="model-credentials-title">Edit API key</h2></header>
+      <div class="modal-body">
+        <div>
+          <strong id="model-credentials-name"></strong>
+          <div class="model-endpoint mono" id="model-credentials-url"></div>
+        </div>
+        <p class="panel-note" id="model-credentials-current"></p>
+        <label class="field-block">Key source
+          <select id="model-edit-source" class="select-input">
+            <option value="direct">Enter API key</option>
+            <option value="env">Environment variable</option>
+            <option value="none">No API key</option>
+          </select>
+        </label>
+        <label class="field-block">New API key
+          <input type="password" id="model-edit-key" class="text-input mono" autocomplete="off" spellcheck="false" placeholder="Paste your API key" required aria-describedby="model-credentials-note">
+        </label>
+        <label class="field-block">Environment variable name
+          <input type="text" id="model-edit-env" class="text-input mono" spellcheck="false" placeholder="CYBERDATA_MODEL_API_KEY" required pattern="CYBERDATA_MODEL_[A-Z0-9_]+" aria-describedby="model-credentials-note">
+        </label>
+        <p class="permission-hint" id="model-credentials-note"></p>
+      </div>
+      <footer class="modal-foot">
+        <button type="button" class="btn btn-secondary" data-close-modal="modal-model-credentials">Cancel</button>
+        <button type="submit" class="btn btn-primary" id="save-model-credentials">Save API key</button>
       </footer>
     </form>
   </dialog>

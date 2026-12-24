@@ -122,11 +122,17 @@ func (c *Client) ForgetHealth(id int64) {
 }
 
 func authorize(req *http.Request, p store.ModelProfile) error {
-	if envName, ok := p.Options["api_key_env"].(string); ok && envName != "" {
-		key := os.Getenv(envName)
+	key, _ := p.Options["api_key"].(string)
+	if envName, _ := p.Options["api_key_env"].(string); envName != "" {
+		if key != "" {
+			return errors.New("choose either an API key or an environment variable")
+		}
+		key = os.Getenv(envName)
 		if key == "" {
 			return fmt.Errorf("set %s in the CyberData service environment and restart the service", envName)
 		}
+	}
+	if key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
 	return nil

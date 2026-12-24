@@ -1204,7 +1204,7 @@ mark { color: var(--accent); background: var(--accent-tint); }
 #model-auth summary, #model-advanced summary { cursor: pointer; }
 #model-auth .field-block, #model-auth p { margin: 8px 0 0; }
 .model-hint { margin: -9px 0 0; }
-#modal-add-model, #modal-model-action, #modal-model-limits { overflow-wrap: anywhere; }
+#modal-add-model, #modal-model-action, #modal-model-credentials, #modal-model-limits { overflow-wrap: anywhere; }
 #model-limits-note { color: var(--text-muted); }
 #model-advanced summary { font-size: .875rem; }
 #model-advanced[open] summary { margin-bottom: 12px; }

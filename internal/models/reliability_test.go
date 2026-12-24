@@ -322,3 +322,57 @@ func TestChatProfileDeadline(t *testing.T) {
 		}
 	}
 }
+
+func TestModelAPIKey(t *testing.T) {
+	const key = "test-only-token"
+	t.Setenv("CYBERDATA_MODEL_TEST", key)
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+key {
+			t.Error("missing or incorrect bearer token")
+		}
+		body, _ := io.ReadAll(r.Body)
+		if bytes.Contains(body, []byte(key)) || strings.Contains(r.RequestURI, key) {
+			t.Error("token outside Authorization header")
+		}
+		switch r.URL.Path {
+		case "/v1/models":
+			fmt.Fprintf(w, `{"data":[{"id":"model"},{"id":"echo-%s"}]}`, key)
+		case "/v1/chat/completions":
+			io.WriteString(w, `{"choices":[{"message":{"content":"ok"}}]}`)
+		case "/v1/embeddings":
+			io.WriteString(w, `{"data":[{"embedding":[1,2]}]}`)
+		case "/v2/embed":
+			http.Error(w, key, http.StatusUnauthorized)
+		case "/redirect":
+			http.Redirect(w, r, "/unexpected", http.StatusTemporaryRedirect)
+		default:
+			t.Error("unexpected request")
+		}
+	}))
+	defer s.Close()
+	for _, options := range []map[string]any{{"api_key": key}, {"api_key_env": "CYBERDATA_MODEL_TEST"}} {
+		c := NewClient()
+		p := visionFixture(s.URL + "/v1/chat/completions")
+		p.Options = options
+		ids, err := c.Discover(t.Context(), p)
+		if err != nil || len(ids) != 1 || ids[0] != "model" {
+			t.Fatalf("discovery: %v %v", ids, err)
+		}
+		if got, err := c.ChatComplete(t.Context(), p, "", "test", nil, 10); err != nil || got != "ok" {
+			t.Fatalf("chat: %s %v", got, err)
+		}
+		p.Role, p.Adapter, p.Endpoint = "embeddings", "openai_embeddings", s.URL+"/v1/embeddings"
+		if _, err := c.Embed(t.Context(), p, []string{"test"}, "query"); err != nil {
+			t.Fatal(err)
+		}
+		p.Adapter, p.Endpoint = "nemotron_v2", s.URL+"/v2/embed"
+		_, err = c.Embed(t.Context(), p, []string{"test"}, "query")
+		if ErrorCode(err) != "model_auth" || strings.Contains(fmt.Sprint(err, c.AllHealth(), c.Diagnostics()), key) {
+			t.Error("expected redacted authentication failure")
+		}
+		p.Endpoint = s.URL + "/redirect"
+		if _, err := c.Embed(t.Context(), p, []string{"test"}, "query"); err == nil {
+			t.Error("accepted redirect")
+		}
+	}
+}

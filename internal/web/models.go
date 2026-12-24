@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/RamboRogers/cyberdata/v2/internal/config"
 	"github.com/RamboRogers/cyberdata/v2/internal/models"
 	"github.com/RamboRogers/cyberdata/v2/internal/service"
 	"github.com/RamboRogers/cyberdata/v2/internal/store"
@@ -25,6 +26,7 @@ func (s *Server) registerModelRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/models/test", s.requireOperator(http.HandlerFunc(s.handleTestDraft)))
 	mux.Handle("POST /api/models/{id}/test", s.requireOperator(http.HandlerFunc(s.handleTestModel)))
 	mux.Handle("POST /api/models/{id}/activate", s.requireOperator(http.HandlerFunc(s.handleActivateModel)))
+	mux.Handle("PUT /api/models/{id}/credentials", s.requireOperator(http.HandlerFunc(s.handleModelCredentials)))
 	mux.Handle("PUT /api/models/{id}/limits", s.requireOperator(http.HandlerFunc(s.handleModelLimits)))
 	mux.Handle("PUT /api/models/chain", s.requireOperator(http.HandlerFunc(s.handleModelChain)))
 	mux.Handle("DELETE /api/models/{id}", s.requireOperator(http.HandlerFunc(s.handleDeleteModel)))
@@ -64,24 +66,26 @@ func decodeModelData(w http.ResponseWriter, r *http.Request, dst any) bool {
 }
 
 type modelDraft struct {
-	Role           string         `json:"role"`
-	ProfileID      string         `json:"profile_id"`
-	Adapter        string         `json:"adapter"`
-	Endpoint       string         `json:"endpoint"`
-	ModelID        string         `json:"model_id"`
-	Modalities     []string       `json:"modalities"`
-	APIKeyEnv      string         `json:"api_key_env"`
-	Limits         map[string]any `json:"limits"`
-	Placement      string         `json:"placement"`
-	Activate       bool           `json:"activate"` // Older dashboards only specify activate.
-	ConfigRevision int64          `json:"config_revision"`
+	Role               string         `json:"role"`
+	ProfileID          string         `json:"profile_id"`
+	Adapter            string         `json:"adapter"`
+	Endpoint           string         `json:"endpoint"`
+	ModelID            string         `json:"model_id"`
+	Modalities         []string       `json:"modalities"`
+	APIKey             string         `json:"api_key"`
+	APIKeyProfileRowID int64          `json:"api_key_profile_rowid"`
+	APIKeyEnv          string         `json:"api_key_env"`
+	Limits             map[string]any `json:"limits"`
+	Placement          string         `json:"placement"`
+	Activate           bool           `json:"activate"` // Older dashboards only specify activate.
+	ConfigRevision     int64          `json:"config_revision"`
 }
 
 // A dashboard request must never be able to send arbitrary service environment
 // variables to an endpoint. Existing operator-managed YAML profiles are separate.
 var modelKeyName = regexp.MustCompile(`^CYBERDATA_MODEL_[A-Z0-9_]+$`)
 
-func readModelDraft(w http.ResponseWriter, r *http.Request, requireID bool) *modelDraft {
+func (s *Server) readModelDraft(w http.ResponseWriter, r *http.Request, requireID bool) *modelDraft {
 	// Omitted limits are valid. An explicit null is not a limits object.
 	d := modelDraft{Limits: map[string]any{}}
 	if !decodeModelData(w, r, &d) {
@@ -97,15 +101,8 @@ func readModelDraft(w http.ResponseWriter, r *http.Request, requireID bool) *mod
 		writeErr(w, http.StatusBadRequest, errors.New("enter a model ID from your server"))
 		return nil
 	}
-	if d.APIKeyEnv != "" {
-		if _, remote := remoteSession(r); !remote && !localDashboard(r) {
-			writeErr(w, http.StatusForbidden, errors.New("use the local dashboard or sign in as an administrator to configure a model API key"))
-			return nil
-		}
-		if !modelKeyName.MatchString(d.APIKeyEnv) {
-			writeErr(w, http.StatusBadRequest, errors.New("enter an environment variable name such as CYBERDATA_MODEL_KEY. Keep the key itself out of the dashboard"))
-			return nil
-		}
+	if !d.validateCredentials(w, r) {
+		return nil
 	}
 	for _, modality := range d.Modalities {
 		if d.Role != "summarizer" || (modality != "text" && modality != "image") {
@@ -119,6 +116,20 @@ func readModelDraft(w http.ResponseWriter, r *http.Request, requireID bool) *mod
 		return nil
 	}
 	d.Endpoint = endpoint
+	// Copy settings by reference so a saved secret never enters the browser.
+	if d.APIKeyProfileRowID != 0 {
+		src, err := s.svc.Store.GetModelProfile(r.Context(), d.APIKeyProfileRowID)
+		if err != nil {
+			modelError(w, err)
+			return nil
+		}
+		key, _ := src.Options["api_key"].(string)
+		if src.Role != d.Role || src.Adapter != d.Adapter || src.Endpoint != endpoint || key == "" {
+			writeErr(w, http.StatusBadRequest, errors.New("enter a new API key for this connection"))
+			return nil
+		}
+		d.APIKey = key
+	}
 	if err := store.ValidateModelLimits(d.Role, d.Limits); err != nil {
 		modelError(w, err)
 		return nil
@@ -126,10 +137,67 @@ func readModelDraft(w http.ResponseWriter, r *http.Request, requireID bool) *mod
 	return &d
 }
 
+func (d *modelDraft) validateCredentials(w http.ResponseWriter, r *http.Request) bool {
+	if d.APIKeyEnv != "" || d.APIKey != "" || d.APIKeyProfileRowID != 0 {
+		if _, remote := remoteSession(r); !remote && !localDashboard(r) {
+			writeErr(w, http.StatusForbidden, errors.New("use the local dashboard or sign in as an administrator to configure a model API key"))
+			return false
+		}
+		if d.APIKeyEnv != "" && (d.APIKey != "" || d.APIKeyProfileRowID != 0) ||
+			d.APIKey != "" && d.APIKeyProfileRowID != 0 {
+			writeErr(w, http.StatusBadRequest, errors.New("choose only one API key source"))
+			return false
+		}
+		if d.APIKey != "" && !config.ValidModelAPIKey(d.APIKey) {
+			writeErr(w, http.StatusBadRequest, errors.New("enter a valid API key without spaces or line breaks"))
+			return false
+		}
+		if d.APIKeyEnv != "" && !modelKeyName.MatchString(d.APIKeyEnv) {
+			writeErr(w, http.StatusBadRequest, errors.New("enter an environment variable name such as CYBERDATA_MODEL_KEY"))
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) handleModelCredentials(w http.ResponseWriter, r *http.Request) {
+	id := modelRowID(w, r)
+	if id == 0 {
+		return
+	}
+	var req struct {
+		ConfigRevision int64  `json:"config_revision"`
+		APIKey         string `json:"api_key"`
+		APIKeyEnv      string `json:"api_key_env"`
+		Clear          bool   `json:"clear"`
+	}
+	if !decodeModelData(w, r, &req) {
+		return
+	}
+	d := modelDraft{APIKey: req.APIKey, APIKeyEnv: strings.TrimSpace(req.APIKeyEnv)}
+	if req.Clear == (d.APIKey != "" || d.APIKeyEnv != "") {
+		writeErr(w, http.StatusBadRequest, errors.New("provide a key, an environment variable or an explicit request to remove credentials"))
+		return
+	}
+	if !d.validateCredentials(w, r) {
+		return
+	}
+	rev, err := s.svc.Store.SetModelCredentials(r.Context(), req.ConfigRevision, id, d.APIKey, d.APIKeyEnv, "dashboard")
+	if err != nil {
+		modelError(w, err)
+		return
+	}
+	s.svc.Engine.WakeWorkers()
+	writeJSON(w, http.StatusOK, map[string]int64{"config_revision": rev})
+}
+
 func (d *modelDraft) profile() store.ModelProfile {
 	opts := map[string]any{}
 	if len(d.Modalities) > 0 {
 		opts["modalities"] = d.Modalities
+	}
+	if d.APIKey != "" {
+		opts["api_key"] = d.APIKey
 	}
 	if d.APIKeyEnv != "" {
 		opts["api_key_env"] = d.APIKeyEnv
@@ -144,7 +212,7 @@ func (d *modelDraft) profile() store.ModelProfile {
 }
 
 func (s *Server) handleDiscoverModels(w http.ResponseWriter, r *http.Request) {
-	d := readModelDraft(w, r, false)
+	d := s.readModelDraft(w, r, false)
 	if d == nil {
 		return
 	}
@@ -157,7 +225,7 @@ func (s *Server) handleDiscoverModels(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleTestDraft(w http.ResponseWriter, r *http.Request) {
-	d := readModelDraft(w, r, true)
+	d := s.readModelDraft(w, r, true)
 	if d == nil {
 		return
 	}
@@ -166,7 +234,7 @@ func (s *Server) handleTestDraft(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAddModel(w http.ResponseWriter, r *http.Request) {
-	d := readModelDraft(w, r, true)
+	d := s.readModelDraft(w, r, true)
 	if d == nil {
 		return
 	}

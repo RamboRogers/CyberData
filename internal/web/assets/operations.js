@@ -76,7 +76,7 @@ const reasons = {
   model_network: 'Check that the server is reachable from the computer running CyberData and that local network access is allowed.',
   model_rate_limit: 'Wait before retrying. For images, try fewer simultaneous requests under Limits.',
   model_server: 'The provider could not complete the request. Test the model after the service recovers.',
-  model_auth: 'Check the API key variable and model access. Restart CyberData after changing the service environment.',
+  model_auth: 'Check the API key or environment variable and model access. Restart CyberData after changing the service environment.',
   model_rejected: 'Check the model ID, API format and supported inputs. Retry after correcting the request.',
   model_response: 'The reply was empty or had an unexpected format. Test the model and check its compatibility with this task.',
   model_truncated: 'Increase the output tokens for this task under Limits, then retry.',

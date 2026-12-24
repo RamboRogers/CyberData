@@ -208,7 +208,7 @@ Both roles are optional. Choose **Embeddings** to search by meaning or **Summari
 
 1. Start your model server. Open [**Models & System**](http://127.0.0.1:8766/#system) and choose **Add model**. If the controls below are missing, [update the service](#upgrading-an-existing-installation) to [CyberData 0.2.3](https://github.com/RamboRogers/CyberData/releases/tag/v0.2.3) or later.
 2. Choose the **Role** and **API format**, then enter the **Server URL** as seen from the computer running CyberData. For example, `http://127.0.0.1:8000` points to a server on that computer. CyberData adds the path for the selected format. You can also paste a full endpoint.
-3. If the server requires a bearer token, open **API key settings** and enter the [environment variable name](#servers-that-require-an-api-key).
+3. If the server requires a bearer token, open **API key settings** and [paste the key or choose an environment variable](#servers-that-require-an-api-key).
 4. Click **Find models** to list IDs from `/v1/models`. Pick a model that supports the role. If the server has no listing, enter its exact **Model ID** manually. The optional **Display name** helps distinguish servers that offer the same ID.
 5. Choose **Test connection**. CyberData sends synthetic input, including a generated image if you checked **Supports images**. A successful test verifies that the server accepts the request. It does not grant access to files or guarantee transcription quality.
 6. Under **Use as**, choose **Primary** for your first model or **Save for later** to keep it inactive. Click **Save model**.
@@ -216,7 +216,11 @@ Both roles are optional. Choose **Embeddings** to search by meaning or **Summari
 
 ### Servers that require an API key
 
-Set the key in the environment of the process that starts CyberData, then restart the service. In the local or authenticated remote dashboard, enter only the variable name, such as `CYBERDATA_MODEL_LOCAL_KEY`. Dashboard names must start with `CYBERDATA_MODEL_` followed by uppercase letters, digits or underscores. Keep key values out of the dashboard, URLs and YAML.
+For an existing model, open **Models & System** and choose **API key** on the model row to add, replace or remove its credential. Save the change and test the model. Its folder permissions, fallback order and existing embeddings stay in place.
+
+For a new model, under **API key settings**, choose **Enter API key** and paste the token without the `Bearer` prefix. Choose **Test connection**, then **Save model**. CyberData stores the key in plain text in its local SQLite database and uses it after restart without Keychain prompts or a launcher. Anyone who can read the database or its backups can read the key. Keep the state directory private and outside watched folders. Use HTTPS for remote servers and keep tokens out of URLs.
+
+To keep the key out of SQLite, choose **Environment variable** and enter only the name, such as `CYBERDATA_MODEL_LOCAL_KEY`. Dashboard names must start with `CYBERDATA_MODEL_` followed by uppercase letters, digits or underscores. Set the variable in the environment of the process that starts CyberData and restart the service.
 
 If CyberData cannot find the variable, check how you started the service. A macOS menu bar app opened from Finder does not inherit variables set in your terminal. You can [start the standalone service](#start-cyberdata) from the terminal where you set the variable and connect the menu to it. The [first-run YAML](#configuration-example) also accepts existing environment variable names without the dashboard prefix.
 
@@ -235,7 +239,7 @@ Each role has its own primary and numbered fallbacks. Choose **Add fallback** fo
 
 **Every selected embedding model builds its own index**, even when the primary is healthy. Each can receive filenames and any summaries you permit. Allow extra indexing time, disk space and provider usage. Search tries ready models in order, one at a time, and compares the query only with vectors from the same model. If none are available, **Hybrid** uses keyword matches. Choose **Keyword** to keep the query local.
 
-If a connection changes, choose **Copy settings** to create a separate profile with its own permissions. Changing the server URL clears the copied API key reference. Test the new connection before retiring the old one. For uninterrupted semantic search, add the replacement as a fallback first. Let it finish indexing, then choose **Set primary**. Review its folder permissions before removing the old model.
+If a connection changes, choose **Copy settings** to create a separate profile with its own permissions. Choose **Enter API key** to supply a replacement token or **No API key** to leave the copy unauthenticated. Changing the server URL clears the copied credential. The original profile retains its own key until you remove that profile. Test the new connection before retiring the old one. For uninterrupted semantic search, add the replacement as a fallback first. Let it finish indexing, then choose **Set primary**. Review its folder permissions before removing the old model.
 
 ### Model limits
 
@@ -270,6 +274,8 @@ Open **Models & System → Model diagnostics** and select **Errors only**. Cyber
 The OpenAI-compatible adapters use `/v1/chat/completions` for summarization and `/v1/embeddings` for embeddings. The Nemotron adapter uses `/v2/embed` with distinct `document` and `query` input types.
 
 For a fresh installation, save a configuration file outside the folders to be indexed. This example uses the local APIs published by [oMLX](https://github.com/jundot/omlx#api-compatibility) and [mlx-serve](https://mlxserve.com/api/). You can run both roles on a single compatible server or use different servers. Replace the two model IDs, folder path and ports to match your setup. Remove the `api_key_env` line when the chosen server does not require a key.
+
+For either role, you can replace `api_key_env: OMLX_API_KEY` with `api_key: "your-token"` directly under the profile. Use only one of these fields per profile. A literal key is plain text in both YAML and the imported database. Restrict access to the file (for example, `chmod 600` on macOS or Linux) and keep it out of version control.
 
 ```yaml
 listen: 127.0.0.1:8766

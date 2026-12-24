@@ -126,13 +126,14 @@ Dashboard mutations require an operator session and CSRF token. The dashboard se
 | `GET /api/models` | Returns approved profiles, primary IDs, ordered `summarizer_fallbacks` and `embeddings_fallbacks` IDs, health, `model_diagnostics` and configuration revision. |
 | `POST /api/models/discover`, `POST /api/models/test` | List available IDs via `GET /v1/models` or test an unsaved connection with synthetic input. Neither operation adds a profile. |
 | `POST /api/models` | Save a new profile revision with `placement` set to `primary`, `fallback` or `saved`. The legacy `activate` flag remains supported. |
+| `PUT /api/models/{id}/credentials` | Update credentials in place with the current `config_revision` and exactly one of `api_key`, `api_key_env` or `clear: true`. |
 | `PUT /api/models/{id}/limits` | Replace operational overrides with `limits` and the required current `config_revision`. An empty object restores defaults. The profile ID, grants and embedding generation stay unchanged. |
 | `PUT /api/models/chain` | Replace one role’s full order with unique approved `profile_rowids` for that role, primary first. An empty array disables the role. |
 | `DELETE /api/models/{id}` | Remove a profile and its grants, promoting the first fallback when the primary is deleted. The dashboard supplies `config_revision` as a query parameter. |
 
-The dashboard accepts a server base URL or an explicit endpoint. Local and authenticated remote dashboard drafts accept only model credential names with the `CYBERDATA_MODEL_` prefix. Bootstrap YAML can reference existing variable names. The service resolves keys at request time.
+The dashboard accepts a server base URL or an explicit endpoint. Local and authenticated remote dashboard drafts accept a literal `api_key` or an `api_key_env` name with the `CYBERDATA_MODEL_` prefix. Bootstrap YAML accepts either field and permits existing variable names without that prefix. The service resolves environment variables at request time. Literal keys are stored in plain text in SQLite. Profile responses indicate `has_api_key` without returning the key. A draft can supply `api_key_profile_rowid` as its sole credential source to reuse a saved key for the same role, adapter and normalized endpoint.
 
-Approve destinations explicitly. Use HTTPS unless an operator accepts a specific trusted-LAN HTTP origin. Disallow arbitrary redirects, implicit cloud fallback, and unapproved proxy destinations. Keep credentials in operator-managed secret references outside the database and dashboard responses. Model tests receive only synthetic text or generated images. Dashboard operators can approve new destinations; authorized MCP operators can select from already-approved profiles, with a configuration revision check and a redacted audit event.
+Approve destinations explicitly. Use HTTPS unless an operator accepts a specific trusted-LAN HTTP origin. Disallow arbitrary redirects, implicit cloud fallback, and unapproved proxy destinations. Use environment variables to keep credentials outside the database. Model tests receive only synthetic text or generated images. Dashboard operators can approve new destinations; authorized MCP operators can select from already-approved profiles, with a configuration revision check and a redacted audit event.
 
 ### Model deadlines, retries and diagnostics
 

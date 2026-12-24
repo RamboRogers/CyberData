@@ -36,7 +36,7 @@ function route(config, role) {
 }
 
 function troubleshooting(message) {
-  if (/HTTP (401|403)/.test(message)) return message + '. Check the API key variable and restart the service after setting it.';
+  if (/HTTP (401|403)/.test(message)) return message + '. Check the API key or environment variable. Restart CyberData after changing the service environment.';
   if (/HTTP 404/.test(message)) return message + '. Check the API format, server URL and model ID.';
   if (/refused|no such host|timeout|deadline exceeded/i.test(message))
     return message + '. Check that the server is running and reachable from CyberData.';
@@ -113,7 +113,10 @@ export function modelManager({ api, esc, toast, refreshStatus, loadSystemView })
   const role = $('model-role');
   const adapter = $('model-adapter');
   const endpoint = $('model-endpoint');
-  const key = $('model-key-env');
+  const keySource = $('model-key-source');
+  const savedKey = keySource.querySelector('[value=saved]');
+  const key = $('model-key');
+  const keyEnv = $('model-key-env');
   const modelID = $('model-id');
   const choices = $('model-choices');
   const discover = $('model-discover');
@@ -132,7 +135,7 @@ export function modelManager({ api, esc, toast, refreshStatus, loadSystemView })
   const limitsSave = $('save-model-limits');
   const tested = new Set();
   let config, draft, pendingRequest;
-  let testPassed = false, copiedKey = false;
+  let testPassed = false, copiedProfile;
 
   function health(snapshots, ready, recent, profiles) {
     history(recent, profiles);
@@ -168,7 +171,9 @@ export function modelManager({ api, esc, toast, refreshStatus, loadSystemView })
         <strong>${name}</strong>
         ${p.profile_revision > 1 ? `<span class="muted-text">v${p.profile_revision}</span>` : ''}
         ${p.options?.modalities?.includes('image') ? '<span class="muted-text">Vision</span>' : ''}
+        ${p.has_api_key ? '<span class="muted-text">API key saved</span>' : ''}
         <span class="model-order">
+          ${button('credentials', 'API key', 'Edit API key', 'text-btn')}
           ${button('limits', 'Limits', 'Edit model limits', 'text-btn', 'Edit timeouts, retries and output limits')}
           ${position > 1 ? button('up', '↑', 'Move fallback up', 'icon-btn') : ''}
           ${fallback && position < ids.length - 1 ? button('down', '↓', 'Move fallback down', 'icon-btn') : ''}
@@ -220,6 +225,65 @@ export function modelManager({ api, esc, toast, refreshStatus, loadSystemView })
       method: 'PUT',
       body: JSON.stringify({ role: p.role, profile_rowids: ids, config_revision: revision }),
     });
+  }
+
+  function editCredentials(p) {
+    const revision = config.config_revision;
+    const editor = $('modal-model-credentials');
+    const fields = $('model-credentials-form');
+    const source = $('model-edit-source');
+    const token = $('model-edit-key');
+    const variable = $('model-edit-env');
+    const submit = $('save-model-credentials');
+    fields.reset();
+    $('model-credentials-name').textContent = roles[p.role].title + ' · ' + p.profile_id;
+    $('model-credentials-url').textContent = p.model_id + ' · ' + p.endpoint;
+    $('model-credentials-current').textContent = p.has_api_key ? 'This model has a saved API key.'
+      : p.options?.api_key_env ? 'Currently using ' + p.options.api_key_env : 'This model has no API key.';
+    source.onchange = () => {
+      token.value = '';
+      token.disabled = source.value !== 'direct';
+      variable.disabled = source.value !== 'env';
+      token.closest('label').classList.toggle('hidden', token.disabled);
+      variable.closest('label').classList.toggle('hidden', variable.disabled);
+      $('model-credentials-note').textContent = {
+        direct: $('model-key-storage').textContent,
+        env: $('model-key-hint').textContent,
+        none: 'Remove authentication for this model. Future requests will be sent without a key.',
+      }[source.value];
+      submit.textContent = source.value === 'none' ? 'Remove API key' : 'Save API key';
+    };
+    source.onchange();
+    editor.onclose = () => fields.reset();
+    editor.oncancel = (event) => {
+      if (fields.inert) event.preventDefault();
+    };
+    fields.onsubmit = async (event) => {
+      event.preventDefault();
+      if (fields.inert) return;
+      const credential = source.value === 'none' ? { clear: true }
+        : source.value === 'env' ? { api_key_env: variable.value.trim() } : { api_key: token.value.trim() };
+      fields.inert = submit.disabled = true;
+      try {
+        await api(`/api/models/${p.profile_rowid}/credentials`, {
+          method: 'PUT',
+          body: JSON.stringify({ config_revision: revision, ...credential }),
+        });
+        tested.delete(p.profile_rowid);
+        editor.close();
+        await changed(credential.clear ? 'Model API key removed' : 'Model API key updated');
+      } catch (err) {
+        if (err.status === 409 || err.status === 404) {
+          editor.close();
+          await loadSystemView();
+        }
+        toast(err.message, 'err');
+      } finally {
+        fields.inert = submit.disabled = false;
+      }
+    };
+    editor.showModal();
+    token.focus();
   }
 
   function tune(p) {
@@ -332,6 +396,7 @@ export function modelManager({ api, esc, toast, refreshStatus, loadSystemView })
     const id = Number(btn.closest('[data-model]').dataset.model);
     const p = config.profiles.find((m) => m.profile_rowid === id);
     if (op === 'copy') return open(p.role, 'saved', p);
+    if (op === 'credentials') return editCredentials(p);
     if (op === 'limits') return tune(p);
     const ids = route(config, p.role);
     if (!['test', 'remove', 'up', 'down'].includes(op)) return confirmAction(p, op, ids);
@@ -411,6 +476,17 @@ export function modelManager({ api, esc, toast, refreshStatus, loadSystemView })
     form.querySelector('.modal-error')?.remove();
   }
 
+  function showKeySource() {
+    const mode = keySource.value;
+    key.disabled = mode !== 'direct';
+    keyEnv.disabled = mode !== 'env';
+    if (key.disabled) key.value = '';
+    if (keyEnv.disabled) keyEnv.value = '';
+    $('model-key-direct').classList.toggle('hidden', key.disabled);
+    $('model-key-variable').classList.toggle('hidden', keyEnv.disabled);
+    $('model-key-storage').classList.toggle('hidden', mode !== 'direct' && mode !== 'saved');
+  }
+
   function open(selectedRole, preferred, source) {
     draft = config;
     form.reset();
@@ -421,7 +497,9 @@ export function modelManager({ api, esc, toast, refreshStatus, loadSystemView })
     resetProbe();
     role.value = selectedRole;
     setRole(preferred);
-    copiedKey = false;
+    copiedProfile = source;
+    savedKey.disabled = savedKey.hidden = !source?.has_api_key;
+    keySource.value = 'direct';
     const hint = $('model-copy-hint');
     hint.classList.toggle('hidden', !source);
     if (source) {
@@ -433,15 +511,19 @@ export function modelManager({ api, esc, toast, refreshStatus, loadSystemView })
       $('model-profile-id').value = source.profile_id;
       $('model-vision').checked = source.options?.modalities?.includes('image') || false;
       const variable = source.options?.api_key_env;
-      if (variable) {
+      if (source.has_api_key) {
+        $('model-auth').open = true;
+        keySource.value = 'saved';
+      } else if (variable) {
+        keySource.value = 'env';
         $('model-auth').open = true;
         if (/^CYBERDATA_MODEL_[A-Z0-9_]+$/.test(variable)) {
-          key.value = variable;
-          copiedKey = true;
+          keyEnv.value = variable;
         } else hint.textContent += ' Set a new API key variable for this connection.';
       }
     }
     limits.scope(role.value, $('model-vision').checked);
+    showKeySource();
     limits.load(source?.options?.limits);
     dialog.showModal();
   }
@@ -451,7 +533,7 @@ export function modelManager({ api, esc, toast, refreshStatus, loadSystemView })
   $('model-vision').onchange = (event) => limits.scope(role.value, event.target.checked);
   adapter.onchange = setAdapter;
   placement.onchange = describePlacement;
-  key.oninvalid = () => { $('model-auth').open = true; };
+  keyEnv.oninvalid = () => { $('model-auth').open = true; };
   choices.onchange = () => {
     if (!choices.value) {
       status.textContent = '';
@@ -459,27 +541,38 @@ export function modelManager({ api, esc, toast, refreshStatus, loadSystemView })
       modelID.focus();
     }
   };
-  dialog.onclose = resetProbe;
+  dialog.onclose = () => {
+    key.value = '';
+    resetProbe();
+  };
   dialog.oncancel = (event) => {
     if (form.inert) event.preventDefault();
   };
   form.oninput = (event) => {
     if (event.target === placement || event.target === $('model-profile-id')) return;
-    if (event.target === key) copiedKey = false;
-    if (event.target === endpoint && copiedKey) {
-      copiedKey = false;
-      key.value = '';
-      $('model-copy-hint').textContent += ' The URL changed. Re-enter the API key variable if needed.';
+    if (event.target === keySource) showKeySource();
+    if ([endpoint, adapter, role].includes(event.target) && copiedProfile) {
+      if (keySource.value === 'saved' || (keySource.value === 'env' && keyEnv.value === copiedProfile.options?.api_key_env)) {
+        keySource.value = 'direct';
+        showKeySource();
+        $('model-copy-hint').textContent += ' Connection changed. Re-enter credentials if needed.';
+      }
+      savedKey.disabled = savedKey.hidden = true;
+      copiedProfile = null;
     }
     resetProbe();
-    if ([endpoint, adapter, key, role].includes(event.target)) {
+    if ([endpoint, adapter, key, keyEnv, keySource, role].includes(event.target)) {
       manualEntry(true);
       status.textContent = '';
     }
   };
 
   function connection() {
-    return { role: role.value, adapter: adapter.value, endpoint: endpoint.value.trim(), api_key_env: key.value.trim() };
+    const data = { role: role.value, adapter: adapter.value, endpoint: endpoint.value.trim() };
+    if (keySource.value === 'saved') data.api_key_profile_rowid = copiedProfile.profile_rowid;
+    if (keySource.value === 'env') data.api_key_env = keyEnv.value.trim();
+    if (keySource.value === 'direct' && key.value.trim()) data.api_key = key.value.trim();
+    return data;
   }
 
   function payload() {
@@ -495,7 +588,7 @@ export function modelManager({ api, esc, toast, refreshStatus, loadSystemView })
   }
 
   async function check(find) {
-    if (find ? !endpoint.reportValidity() || !key.reportValidity() : !form.reportValidity()) return;
+    if (find ? !endpoint.reportValidity() || !keyEnv.reportValidity() : !form.reportValidity()) return;
     resetProbe();
     const request = new AbortController();
     pendingRequest = request;

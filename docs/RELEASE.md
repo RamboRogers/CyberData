@@ -1,5 +1,11 @@
 # CyberData release guide
 
+## 2.2.5 release notes
+
+Fixes API key usage for inference.
+
+Add, replace or remove an API key on an existing model without rebuilding its index or changing folder permissions. [Model authentication](GUIDE.md#servers-that-require-an-api-key) supports direct entry and environment variables. Direct keys are stored in plain text in the local database and require no Keychain access.
+
 ## 2.2.4 release notes
 
 - CyberData now skips large embedded metadata blocks to find JPEG dimensions. A separate [JPEG read limit](MEDIA.md#resource-limits-and-remote-agents) allows larger photos to reach the preview step. Vision models receive a JPEG preview of up to 1,024 pixels on the long edge.
@@ -57,16 +63,16 @@ pwd
 
 Stop on any failure. Include the source archive in the final checksum file and verify the published downloads with the same attestation command. Locally repackaged files have different digests. The source archive and notarized macOS DMG have separate release steps. For existing 2.2.4 Linux binaries use the [reproducible build instructions](../omarchy/README.md#verify-the-cyberdata-224-companion).
 
-## CyberData 2.2.4 for macOS
+## CyberData 2.2.5 for macOS
 
-The [CyberData 2.2.4 release](https://github.com/RamboRogers/CyberData/releases/tag/v2.2.4) includes a menu bar app, local service, dashboard and PDF reader for Apple silicon Macs running macOS 13 or later. CyberData is licensed under the [Apache License, Version 2.0](../LICENSE). The optional CyberData Search skill has its own version, 1.0.0.
+The [CyberData 2.2.5 release](https://github.com/RamboRogers/CyberData/releases/tag/v2.2.5) includes a menu bar app, local service, dashboard and PDF reader for Apple silicon Macs running macOS 13 or later. CyberData is licensed under the [Apache License, Version 2.0](../LICENSE). The optional CyberData Search skill has its own version, 1.0.0.
 
 ### Install from a release
 
-Download the [signed and notarized DMG](https://github.com/RamboRogers/CyberData/releases/download/v2.2.4/CyberData-2.2.4-macOS-arm64.dmg) and its [SHA-256 checksum](https://github.com/RamboRogers/CyberData/releases/download/v2.2.4/CyberData-2.2.4-macOS-arm64.dmg.sha256) into the same directory. The separate `SHA256SUMS` file covers the Linux, Windows and source archives. Run the following in the download directory and check for `OK` before opening the DMG.
+Download the [signed and notarized DMG](https://github.com/RamboRogers/CyberData/releases/download/v2.2.5/CyberData-2.2.5-macOS-arm64.dmg) and its [SHA-256 checksum](https://github.com/RamboRogers/CyberData/releases/download/v2.2.5/CyberData-2.2.5-macOS-arm64.dmg.sha256) into the same directory. The separate `SHA256SUMS` file covers the source archive. Run the following in the download directory and check for `OK` before opening the DMG.
 
 ```sh
-shasum -a 256 -c CyberData-2.2.4-macOS-arm64.dmg.sha256
+shasum -a 256 -c CyberData-2.2.5-macOS-arm64.dmg.sha256
 ```
 
 Open the disk image, drag CyberData into Applications, eject the image and open the installed app. Choose **Start Local Service** if needed. See the [operating guide](GUIDE.md#start-cyberdata) for setup and the [upgrade instructions](GUIDE.md#upgrading-an-existing-installation) for an existing index.
@@ -114,6 +120,6 @@ The next command sends that signed DMG to Apple. It checks the staged tree and i
 ### Release checklist
 
 1. Check that the source archive and the app's `Contents/Resources/Legal` directory contain the same `LICENSE`, [NOTICE](../NOTICE), `THIRD_PARTY_NOTICES.md` and `licenses/`. Review the [PDFium and font notices](../THIRD_PARTY_NOTICES.md#release-verification) when dependencies change. Rebuild and sign again after changing any bundled file.
-2. Compare `git rev-parse 'v2.2.4^{tree}'` with `dist/CyberData-2.2.4-macOS-arm64.tree`. The source archive and DMG must come from the same tree. Test a clean installation, the sample PDF workflow and removal on a separate Mac or clean user account.
+2. Compare `git rev-parse 'v2.2.5^{tree}'` with `dist/CyberData-2.2.5-macOS-arm64.tree`. The source archive and DMG must come from the same tree. Test a clean installation, the sample PDF workflow and removal on a separate Mac or clean user account.
 3. Publish the final DMG and its `.dmg.sha256` alongside the source archive, Linux and Windows packages and `SHA256SUMS`. For an existing release, preserve its tag and previously published assets. Keep previews, intermediate files, signing material and Apple submission logs private.
 4. Download the published files without signing in. Verify the checksums and Gatekeeper assessment, then update the README and installation instructions with the verified download links.

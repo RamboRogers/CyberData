@@ -67,8 +67,20 @@ func bootstrapModels(cfg config.ModelsConfig) ([]initialModel, error) {
 			if role == "summarizer" && len(pc.Modalities) > 0 {
 				opts["modalities"] = pc.Modalities
 			}
+			if _, exists := opts["api_key"]; exists {
+				return nil, fmt.Errorf("models.%s.profiles.%s: set api_key directly on the profile, outside options", role, id)
+			}
 			if pc.APIKeyEnv != "" {
 				opts["api_key_env"] = pc.APIKeyEnv
+			}
+			if pc.APIKey != "" {
+				if _, exists := opts["api_key_env"]; exists {
+					return nil, fmt.Errorf("models.%s.profiles.%s: choose either api_key or api_key_env", role, id)
+				}
+				if !config.ValidModelAPIKey(pc.APIKey) {
+					return nil, fmt.Errorf("models.%s.profiles.%s: invalid api_key", role, id)
+				}
+				opts["api_key"] = pc.APIKey
 			}
 			placement := "saved"
 			if i < selected {
