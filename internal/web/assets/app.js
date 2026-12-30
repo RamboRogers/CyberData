@@ -80,6 +80,7 @@ async function api(path, opts = {}, canRenew = true) {
   if (!resp.ok) {
     const error = new Error(data.error || `Request failed (${resp.status})`);
     error.status = resp.status;
+    error.code = data.error_code;
     error.profiles = data.profiles;
     throw error;
   }
@@ -907,9 +908,15 @@ async function loadFolders(background = false) {
   const banner = $('folders-model-banner');
   const needsAccess = state.status?.roots?.some((r) => r.health === 'offline' || r.health === 'degraded');
   banner.classList.toggle('hidden', !needsAccess);
-  if (needsAccess)
-    banner.innerHTML =
-      'Some folders could not be scanned. Check folder permissions or reconnect the drive. <button class="text-btn" data-go="activity">View activity</button>';
+  if (needsAccess) {
+    const macLocal = !state.remote && state.status?.platform === 'darwin';
+    const hasPerm = state.status?.roots?.some((r) => r.health === 'offline' && r.offline_reason === 'root_permission_denied');
+    banner.innerHTML = hasPerm
+      ? 'macOS blocked access to one or more folders. Restore permission and click Retry access on the folder — no need to remove or re-add it.' +
+        (macLocal ? ' <button type="button" class="text-btn" data-open-privacy>Open Privacy Settings</button>' : '')
+      : 'Some folders could not be scanned. Reconnect the folder or check permissions below — no need to remove or re-add it. <button class="text-btn" data-go="activity">View activity</button>';
+    banner.querySelector('[data-open-privacy]')?.addEventListener('click', openPrivacySettings);
+  }
 
   try {
     const data = await api('/api/folders');
@@ -980,13 +987,41 @@ async function loadFolders(background = false) {
           )
           .join('');
 
+        const healthBadge =
+          st.health === 'offline'
+            ? st.offline_reason === 'root_permission_denied'
+              ? 'Permission needed'
+              : st.offline_reason === 'mount_changed'
+                ? 'Reconnect needed'
+                : 'Offline'
+            : titleCase(st.health);
+        const macLocal = !state.remote && state.status?.platform === 'darwin';
+        const recoveryHTML =
+          st.health === 'offline'
+            ? `<div class="folder-recovery banner banner-warn">
+                <span>${
+                  st.offline_reason === 'root_permission_denied'
+                    ? macLocal
+                      ? 'macOS blocked access to this folder (common after a system or app update). Allow CyberData in Privacy &amp; Security → Files and Folders, then retry access — your index stays intact.'
+                      : 'Permission denied for this folder. Restore read access and retry — your index stays intact.'
+                    : st.offline_reason === 'mount_changed'
+                      ? 'This drive or cloud storage mount changed (common after a restart or update). Reconnect to resume indexing without losing your existing index.'
+                      : 'This folder could not be reached. Reconnect the drive or check access, then retry.'
+                }</span>
+                <div class="folder-recovery-actions">
+                  ${st.offline_reason === 'root_permission_denied' && macLocal ? '<button type="button" class="btn btn-secondary btn-sm" data-open-privacy>Open Privacy Settings</button>' : ''}
+                  <button type="button" class="btn btn-primary btn-sm" data-reconnect-root="${esc(st.root_id)}" data-root-label="${esc(st.label)}">${st.offline_reason === 'mount_changed' ? 'Reconnect folder' : 'Retry access'}</button>
+                </div>
+              </div>`
+            : '';
+
         return `
           <div class="folder-panel" data-root-id="${esc(st.root_id)}">
             <div class="folder-top">
               <div class="folder-title-wrap">
                 <div class="folder-name-row">
                   ${folderIcon}<h2>${esc(st.label)}</h2>
-                  <span class="badge ${st.health === 'ready' ? 'badge-accent' : 'badge-warn'}">${esc(titleCase(st.health))}</span>
+                  <span class="badge ${st.health === 'ready' ? 'badge-accent' : 'badge-warn'}">${esc(healthBadge)}</span>
                   ${fd.names_only ? '<span class="badge badge-warn">Names only override</span>' : ''}
                 </div>
                 <div class="folder-path mono">${esc(st.absolute_path)}</div>
@@ -999,6 +1034,7 @@ async function loadFolders(background = false) {
                 </button>
               </div>
             </div>
+            ${recoveryHTML}
 
             <div class="folder-monitoring">
               ${monitoringLabel(watch)}
@@ -1072,7 +1108,7 @@ async function loadFolders(background = false) {
     });
     bindFolderEvents(cont);
     cont
-      .querySelectorAll('[data-scan-root],[data-remove-root],[data-toggle-content],[data-toggle-names-only]')
+      .querySelectorAll('[data-scan-root],[data-reconnect-root],[data-remove-root],[data-toggle-content],[data-toggle-names-only]')
       .forEach((el) => {
         const key = el.tagName === 'INPUT' ? 'onchange' : 'onclick';
         const handler = el[key];
@@ -1119,6 +1155,19 @@ function bindFolderEvents(cont) {
       switchView('activity');
       refreshStatus();
     };
+  });
+
+  cont.querySelectorAll('[data-reconnect-root]').forEach((btn) => {
+    btn.onclick = async () => {
+      await api(`/api/folders/${encodeURIComponent(btn.dataset.reconnectRoot)}/reconnect`, { method: 'POST' });
+      toast(`Reconnected "${btn.dataset.rootLabel}". Scanning now.`);
+      await refreshStatus();
+      await loadFolders();
+    };
+  });
+
+  cont.querySelectorAll('[data-open-privacy]').forEach((btn) => {
+    btn.onclick = openPrivacySettings;
   });
 
   cont.querySelectorAll('[data-remove-root]').forEach((btn) => {
@@ -1203,6 +1252,15 @@ async function openAddFolderModal() {
   await browseHostFS(state.browsePath || '');
 }
 
+async function openPrivacySettings() {
+  try {
+    await api('/api/system/privacy-settings', { method: 'POST' });
+    toast('Opened macOS Privacy & Security → Files and Folders.');
+  } catch (err) {
+    toast(err.message, 'err');
+  }
+}
+
 let browseRequest = 0;
 async function browseHostFS(targetPath) {
   const request = ++browseRequest;
@@ -1211,6 +1269,7 @@ async function browseHostFS(targetPath) {
   $('btn-browse-up').disabled = true;
   $('btn-confirm-add-folder').disabled = true;
   const list = $('browser-list');
+  const shortcuts = $('browser-shortcuts');
   list.innerHTML = '<div class="muted-text" style="padding:10px">Loading directories…</div>';
   try {
     const res = await api(`/api/fs/browse?path=${encodeURIComponent(targetPath)}`);
@@ -1222,6 +1281,24 @@ async function browseHostFS(targetPath) {
     $('btn-browse-up').disabled = !res.parent;
     $('btn-browse-up').onclick = () => res.parent && browseHostFS(res.parent);
 
+    if (res.shortcuts?.length) {
+      shortcuts.classList.remove('hidden');
+      shortcuts.innerHTML = res.shortcuts
+        .map(
+          (s) => `
+          <button type="button" class="shortcut-chip${s.path === res.path ? ' active' : ''}" data-bpath="${esc(s.path)}" title="${esc(s.path)}">
+            ${esc(s.name)}${s.already_root ? ' · Watched' : ''}
+          </button>`
+        )
+        .join('');
+      shortcuts.querySelectorAll('.shortcut-chip').forEach((b) => {
+        b.onclick = () => browseHostFS(b.dataset.bpath);
+      });
+    } else {
+      shortcuts.classList.add('hidden');
+      shortcuts.replaceChildren();
+    }
+
     if (!res.entries || !res.entries.length) {
       list.innerHTML =
         '<div class="muted-text" style="padding:10px">No subdirectories here. You can add this folder directly.</div>';
@@ -1230,8 +1307,9 @@ async function browseHostFS(targetPath) {
     list.innerHTML = res.entries
       .map(
         (e) => `
-        <button type="button" class="browser-entry" data-bpath="${esc(e.path)}">
+        <button type="button" class="browser-entry" data-bpath="${esc(e.path)}"${e.is_link && e.target ? ` title="Links to ${esc(e.target)}"` : ''}>
           ${folderIcon}<span>${esc(e.name)}</span>
+          ${e.is_link ? '<span class="badge">Link</span>' : ''}
           ${e.already_root ? '<span class="badge badge-accent">Watched</span>' : ''}
           <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6"><path d="m9 5 7 7-7 7"/></svg>
         </button>`
@@ -1246,7 +1324,13 @@ async function browseHostFS(targetPath) {
       $('btn-browse-up').disabled = false;
       $('btn-browse-up').onclick = () => browseHostFS(state.browsePath);
     }
-    list.innerHTML = `<div class="banner banner-warn" style="margin:6px">${esc(err.message)}</div>`;
+    const macPerm = err.code === 'root_permission_denied' && !state.remote && state.status?.platform === 'darwin';
+    list.innerHTML = `<div class="banner banner-warn" style="margin:6px">
+      <span>${esc(err.message)}</span>
+      ${macPerm ? '<div class="folder-recovery-actions"><button type="button" class="btn btn-secondary btn-sm" id="browse-open-privacy">Open Privacy Settings</button><button type="button" class="btn btn-secondary btn-sm" id="browse-retry">Try again</button></div>' : ''}
+    </div>`;
+    $('browse-open-privacy')?.addEventListener('click', openPrivacySettings);
+    $('browse-retry')?.addEventListener('click', () => browseHostFS(targetPath));
   }
 }
 

@@ -3,9 +3,19 @@
 
 import Foundation
 
-struct IndexStatus: Decodable {
-    struct Root: Decodable { let health: String }
-    struct Queue: Decodable { let queued, leased, dead: Int }
+struct IndexStatus: Decodable, Sendable {
+    struct Root: Decodable, Sendable {
+        let rootId: String?
+        let label: String?
+        let absolutePath: String?
+        let health: String
+        let offlineReason: String?
+
+        var isOffline: Bool { health == "offline" }
+        var needsPermission: Bool { isOffline && offlineReason == "root_permission_denied" }
+        var needsReconnect: Bool { isOffline && offlineReason == "mount_changed" }
+    }
+    struct Queue: Decodable, Sendable { let queued, leased, dead: Int }
 
     let status: String
     let indexingPaused: Bool
@@ -30,7 +40,9 @@ struct IndexStatus: Decodable {
         if (activeScans ?? 0) > 0 { return "Scanning folders" }
         if queue.leased > 0 { return "Indexing" }
         if queue.dead > 0 { return "Jobs need attention" }
-        if roots?.contains(where: { $0.health == "offline" }) == true { return "Folder unavailable" }
+        if roots?.contains(where: { $0.needsPermission }) == true { return "Folder permission needed" }
+        if roots?.contains(where: { $0.needsReconnect }) == true { return "Folder needs reconnect" }
+        if roots?.contains(where: { $0.isOffline }) == true { return "Folder unavailable" }
         if folderCount == 0 { return "Add a folder to begin" }
         if queue.queued > 0 { return "Waiting to index" }
         if status == "degraded" { return "Limited functionality" }
@@ -49,14 +61,16 @@ struct IndexStatus: Decodable {
     }
 }
 
-enum JobAction {
-    case pause(Bool, minutes: Int? = nil), scan, retry
+enum JobAction: Sendable {
+    case pause(Bool, minutes: Int? = nil), scan, retry, reconnect(String)
 
-    var route: String {
+    var endpoint: String {
         switch self {
-        case .pause: "pause"
-        case .scan: "scan"
-        case .retry: "retry-dead"
+        case .pause: "api/indexing/pause"
+        case .scan: "api/indexing/scan"
+        case .retry: "api/indexing/retry-dead"
+        case .reconnect(let rootId):
+            "api/folders/\(rootId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? rootId)/reconnect"
         }
     }
 
@@ -66,6 +80,7 @@ enum JobAction {
         case .pause(false, _): "Resuming indexing…"
         case .scan: "Requesting scans…"
         case .retry: "Requeuing failed jobs…"
+        case .reconnect: "Reconnecting folder…"
         }
     }
 }
@@ -137,7 +152,7 @@ struct Dashboard: Sendable {
                 .first(where: { $0.name == "cyberdata_session" && !$0.value.isEmpty })
         else { throw Failure.invalidSession }
 
-        var request = URLRequest(url: url("api/indexing/" + action.route))
+        var request = URLRequest(url: url(action.endpoint))
         request.httpMethod = "POST"
         request.allHTTPHeaderFields = HTTPCookie.requestHeaderFields(with: [cookie])
         request.setValue(token, forHTTPHeaderField: "X-CyberData-CSRF")

@@ -77,6 +77,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/folders", s.requireOperator(http.HandlerFunc(s.handleAddFolder)))
 	mux.Handle("DELETE /api/folders/{id}", s.requireOperator(http.HandlerFunc(s.handleRemoveFolder)))
 	mux.Handle("POST /api/folders/{id}/scan", s.requireOperator(http.HandlerFunc(s.handleScanFolder)))
+	mux.Handle("POST /api/folders/{id}/reconnect", s.requireOperator(http.HandlerFunc(s.handleReconnectFolder)))
 	mux.Handle("PUT /api/folders/{id}/check-profile", s.requireOperator(http.HandlerFunc(s.handleCheckProfile)))
 	mux.Handle("POST /api/folders/{id}/permission", s.requireOperator(http.HandlerFunc(s.handleFolderPermission)))
 	mux.Handle("POST /api/folders/{id}/override", s.requireOperator(http.HandlerFunc(s.handleFolderOverride)))
@@ -85,6 +86,7 @@ func (s *Server) Handler() http.Handler {
 
 	mux.Handle("POST /api/files/{id}/enrich", s.requireOperator(http.HandlerFunc(s.handleEnrichFile)))
 	mux.Handle("POST /api/files/{id}/reveal", s.requireOperator(http.HandlerFunc(s.handleRevealFile)))
+	mux.Handle("POST /api/system/privacy-settings", s.requireOperator(http.HandlerFunc(s.handleOpenPrivacySettings)))
 
 	mux.Handle("POST /api/indexing/pause", s.requireOperator(http.HandlerFunc(s.handlePauseIndexing)))
 	mux.Handle("POST /api/indexing/retry-dead", s.requireOperator(http.HandlerFunc(s.handleRetryDead)))
@@ -349,10 +351,52 @@ func (s *Server) handleBrowseFS(w http.ResponseWriter, r *http.Request) {
 	dir := r.URL.Query().Get("path")
 	res, err := s.svc.BrowseDirectory(r.Context(), dir)
 	if err != nil {
+		if errors.Is(err, fs.ErrPermission) {
+			writeJSON(w, http.StatusForbidden, map[string]string{
+				"error":      err.Error(),
+				"error_code": "root_permission_denied",
+			})
+			return
+		}
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleReconnectFolder(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	err := s.svc.ReconnectFolder(r.Context(), id, "dashboard")
+	if err != nil {
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			writeErr(w, http.StatusNotFound, err)
+		case errors.Is(err, fs.ErrPermission):
+			writeJSON(w, http.StatusForbidden, map[string]string{
+				"error":      "Permission denied for this folder. Allow CyberData access in your system privacy settings and try again.",
+				"error_code": "root_permission_denied",
+			})
+		default:
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error":      err.Error(),
+				"error_code": "root_unreadable",
+			})
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "reconnected"})
+}
+
+func (s *Server) handleOpenPrivacySettings(w http.ResponseWriter, r *http.Request) {
+	if s.admin != nil {
+		writeErr(w, http.StatusForbidden, errors.New("privacy settings are available only on the CyberData host"))
+		return
+	}
+	if err := s.svc.OpenPrivacySettings(r.Context()); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "opened"})
 }
 
 func (s *Server) handleAddFolder(w http.ResponseWriter, r *http.Request) {

@@ -1,5 +1,13 @@
 # CyberData release guide
 
+## 2.2.6 release notes
+
+Improves cloud storage folder browsing, macOS folder permission recovery, and macOS desktop startup.
+
+- **Symlinked folders and cloud drives in Add Folder**: The folder browser now lists symlinked directories (such as OneDrive and Google Drive links in your home directory) and resolves them to their canonical location. On macOS, detected `~/Library/CloudStorage` drives also appear as quick shortcuts in the Add Folder dialog.
+- **Friendly folder access recovery**: CyberData distinguishes macOS privacy permission errors (`root_permission_denied`) and changed volume/cloud mounts (`mount_changed`) from missing folders. Both the macOS menu bar app and the **Folders** view now guide you to grant access (opening macOS Privacy Settings or a folder confirmation prompt) or reconnect a remounted drive without removing or re-adding the folder or rebuilding your index.
+- **macOS desktop autostart and login default**: Launching `CyberData.app` now starts the bundled local service automatically when no CyberData service is already running on the configured port, and enables **Start CyberData at Login** by default (you can toggle it off anytime from the menu bar).
+
 ## 2.2.5 release notes
 
 Fixes API key usage for inference.
@@ -42,7 +50,7 @@ Use the exact archives from one successful run for releases starting with 2.2.5.
 
 ```bash
 set -eu
-tag=v2.2.5
+tag=v2.2.6
 repo=RamboRogers/CyberData
 commit=$(git rev-parse "$tag^{commit}")
 : "${run:?Set run to the successful Standalone service run ID}"
@@ -63,19 +71,19 @@ pwd
 
 Stop on any failure. Include the source archive in the final checksum file and verify the published downloads with the same attestation command. Locally repackaged files have different digests. The source archive and notarized macOS DMG have separate release steps. For existing 2.2.4 Linux binaries use the [reproducible build instructions](../omarchy/README.md#verify-the-cyberdata-224-companion).
 
-## CyberData 2.2.5 for macOS
+## CyberData 2.2.6 for macOS
 
-The [CyberData 2.2.5 release](https://github.com/RamboRogers/CyberData/releases/tag/v2.2.5) includes a menu bar app, local service, dashboard and PDF reader for Apple silicon Macs running macOS 13 or later. CyberData is licensed under the [Apache License, Version 2.0](../LICENSE). The optional CyberData Search skill has its own version, 1.0.0.
+The [CyberData 2.2.6 release](https://github.com/RamboRogers/CyberData/releases/tag/v2.2.6) includes a menu bar app, local service, dashboard and PDF reader for Apple silicon Macs running macOS 13 or later. CyberData is licensed under the [Apache License, Version 2.0](../LICENSE). The optional CyberData Search skill has its own version, 1.0.0.
 
 ### Install from a release
 
-Download the [signed and notarized DMG](https://github.com/RamboRogers/CyberData/releases/download/v2.2.5/CyberData-2.2.5-macOS-arm64.dmg) and its [SHA-256 checksum](https://github.com/RamboRogers/CyberData/releases/download/v2.2.5/CyberData-2.2.5-macOS-arm64.dmg.sha256) into the same directory. The separate `SHA256SUMS` file covers the source archive. Run the following in the download directory and check for `OK` before opening the DMG.
+Download the [signed and notarized DMG](https://github.com/RamboRogers/CyberData/releases/download/v2.2.6/CyberData-2.2.6-macOS-arm64.dmg) and its [SHA-256 checksum](https://github.com/RamboRogers/CyberData/releases/download/v2.2.6/CyberData-2.2.6-macOS-arm64.dmg.sha256) into the same directory. The separate `SHA256SUMS` file covers the source archive. Run the following in the download directory and check for `OK` before opening the DMG.
 
 ```sh
-shasum -a 256 -c CyberData-2.2.5-macOS-arm64.dmg.sha256
+shasum -a 256 -c CyberData-2.2.6-macOS-arm64.dmg.sha256
 ```
 
-Open the disk image, drag CyberData into Applications, eject the image and open the installed app. Choose **Start Local Service** if needed. See the [operating guide](GUIDE.md#start-cyberdata) for setup and the [upgrade instructions](GUIDE.md#upgrading-an-existing-installation) for an existing index.
+Open the disk image, drag CyberData into Applications, eject the image and open the installed app. CyberData automatically starts the local service and enables **Start CyberData at Login** by default. See the [operating guide](GUIDE.md#start-cyberdata) for setup and the [upgrade instructions](GUIDE.md#upgrading-an-existing-installation) for an existing index.
 
 ### Prepare the source
 
@@ -120,6 +128,6 @@ The next command sends that signed DMG to Apple. It checks the staged tree and i
 ### Release checklist
 
 1. Check that the source archive and the app's `Contents/Resources/Legal` directory contain the same `LICENSE`, [NOTICE](../NOTICE), `THIRD_PARTY_NOTICES.md` and `licenses/`. Review the [PDFium and font notices](../THIRD_PARTY_NOTICES.md#release-verification) when dependencies change. Rebuild and sign again after changing any bundled file.
-2. Compare `git rev-parse 'v2.2.5^{tree}'` with `dist/CyberData-2.2.5-macOS-arm64.tree`. The source archive and DMG must come from the same tree. Test a clean installation, the sample PDF workflow and removal on a separate Mac or clean user account.
+2. Compare `git rev-parse 'v2.2.6^{tree}'` with `dist/CyberData-2.2.6-macOS-arm64.tree`. The source archive and DMG must come from the same tree. Test a clean installation, the sample PDF workflow and removal on a separate Mac or clean user account.
 3. Publish the final DMG and its `.dmg.sha256` alongside the source archive, Linux and Windows packages and `SHA256SUMS`. For an existing release, preserve its tag and previously published assets. Keep previews, intermediate files, signing material and Apple submission logs private.
 4. Download the published files without signing in. Verify the checksums and Gatekeeper assessment, then update the README and installation instructions with the verified download links.

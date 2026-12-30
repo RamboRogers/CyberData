@@ -18,12 +18,15 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let menu = NSMenu()
     private let headline = NSMenuItem(), counts = NSMenuItem(), jobs = NSMenuItem(), schedule = NSMenuItem()
+    private let folderAccess = NSMenuItem()
     private let pause = NSMenuItem(), timed = NSMenuItem(), scan = NSMenuItem(), retry = NSMenuItem()
     private let refresh = NSMenuItem(), connection = NSMenuItem(), login = NSMenuItem()
     private let serviceAction = NSMenuItem(), quitAction = NSMenuItem()
     private let local = LocalService()
     private var settings: ConnectionWindow?
-    private var starting = false, quitting = false
+    private var starting = false, quitting = false, userStopped = false, shouldAutoStart = true
+    private var openDashboardOnReady = false, recoveringAccess = false
+    private var promptedRoots = Set<String>()
     private var links: [NSMenuItem] = []
     private var dashboard = Dashboard(port: UserDefaults.standard.integer(forKey: "DashboardPort"))
         ?? Dashboard(port: Dashboard.defaultPort)!
@@ -51,6 +54,8 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
             row.isEnabled = false
             menu.addItem(row)
         }
+        add(folderAccess, "", "lock.shield", #selector(restoreFolderAccess))
+        folderAccess.isHidden = true
         menu.addItem(.separator())
         for (title, symbol, view) in [
             ("Search Documents", "magnifyingglass", "search"), ("Folders", "folder", "folders"),
@@ -87,6 +92,7 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item.menu = menu
         local.didExit = { [weak self] requested in self?.serviceExited(requested) }
 
+        enableLoginByDefaultIfNeeded()
         updateLogin()
         render()
         refreshStatus()
@@ -95,6 +101,13 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         RunLoop.main.add(timer, forMode: .common)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(refreshStatus),
                                                           name: NSWorkspace.didWakeNotification, object: nil)
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if let snapshot = status {
+            openView(snapshot.folderCount == 0 ? "folders" : "search")
+        }
+        return true
     }
 
     private func add(_ row: NSMenuItem, _ title: String, _ symbol: String?, _ action: Selector, _ key: String = "") {
@@ -142,7 +155,7 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                  : "Checking the local service…"
         }
         serviceAction.isHidden = !offline && !local.owned
-        serviceAction.title = local.owned ? "Stop Local Service…" : "Start Local Service…"
+        serviceAction.title = local.owned ? "Stop Local Service…" : "Start Local Service"
         serviceAction.image = NSImage(systemSymbolName: local.owned ? "stop.circle" : "play.circle",
                                      accessibilityDescription: nil)
         serviceAction.isEnabled = transition == nil && pending == nil && settings == nil
@@ -155,7 +168,26 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let available = status != nil && pending == nil && transition == nil && settings == nil
         let paused = status?.indexingPaused ?? false
         let failed = status?.queue.dead ?? 0
-        let needsAttention = offline || failed > 0 || status?.roots?.contains { $0.health == "offline" } == true
+        let offlineRoots = status?.roots?.filter(\.isOffline) ?? []
+        let permRoots = offlineRoots.filter(\.needsPermission)
+        let reconnectRoots = offlineRoots.filter(\.needsReconnect)
+        folderAccess.isHidden = offlineRoots.isEmpty
+        if !offlineRoots.isEmpty {
+            if !permRoots.isEmpty {
+                let first = permRoots.first?.label ?? "Folder"
+                folderAccess.title = permRoots.count == 1 ? "Grant Access to \(first)…" : "Grant Folder Access (\(permRoots.count))…"
+                folderAccess.image = NSImage(systemSymbolName: "lock.shield", accessibilityDescription: nil)
+            } else if !reconnectRoots.isEmpty {
+                let first = reconnectRoots.first?.label ?? "Folder"
+                folderAccess.title = reconnectRoots.count == 1 ? "Reconnect \(first)…" : "Reconnect Folders (\(reconnectRoots.count))…"
+                folderAccess.image = NSImage(systemSymbolName: "arrow.triangle.2.circlepath.circle", accessibilityDescription: nil)
+            } else {
+                folderAccess.title = offlineRoots.count == 1 ? "Retry Folder Access…" : "Retry Offline Folders (\(offlineRoots.count))…"
+                folderAccess.image = NSImage(systemSymbolName: "folder.badge.questionmark", accessibilityDescription: nil)
+            }
+            folderAccess.isEnabled = available && !recoveringAccess
+        }
+        let needsAttention = offline || failed > 0 || !offlineRoots.isEmpty
         setMark(paused ? .paused : (needsAttention ? .attention : .none))
         for link in links {
             let legacy = status?.activeScans == nil
@@ -179,67 +211,76 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func refreshStatus(_ sender: Any? = nil) {
         guard pending == nil, polling == nil, !local.stopping else { return }
         polling = Task {
-            var snapshot: IndexStatus?
-            let deadline = ContinuousClock.now + .seconds(10)
-            repeat {
-                snapshot = try? await dashboard.status()
-                if !starting || snapshot != nil || ContinuousClock.now >= deadline { break }
-                try? await Task.sleep(for: .milliseconds(250))
-            } while !Task.isCancelled
+            var snapshot = try? await dashboard.status()
+            if snapshot == nil && shouldAutoStart && !userStopped && !local.owned && !starting {
+                shouldAutoStart = false
+                do {
+                    try local.start(dashboard)
+                    starting = true
+                    offline = false
+                    render()
+                } catch {
+                    starting = false
+                }
+            } else if snapshot != nil {
+                shouldAutoStart = false
+            }
+            if starting && snapshot == nil {
+                let deadline = ContinuousClock.now + .seconds(10)
+                while !Task.isCancelled && ContinuousClock.now < deadline {
+                    try? await Task.sleep(for: .milliseconds(250))
+                    snapshot = try? await dashboard.status()
+                    if snapshot != nil { break }
+                }
+            }
             guard !Task.isCancelled else { return }
-            let open = starting
+            let open = openDashboardOnReady && starting
             starting = false
+            openDashboardOnReady = false
             status = snapshot
             offline = snapshot == nil
             polling = nil
             render()
             if open, let snapshot { openView(snapshot.folderCount == 0 ? "folders" : "search") }
+            if let snapshot { checkOfflineFolderAccess(snapshot) }
         }
     }
 
     @objc private func toggleService() {
         let stopping = local.owned
-        let alert = NSAlert()
         if stopping {
+            let alert = NSAlert()
             alert.messageText = "Stop the local service?"
             alert.informativeText = "Search, indexing and connected agents will be unavailable until you start it again. Your index and queue are saved."
-        } else {
-            let directory = local.stateDirectory
-            let exists = FileManager.default.fileExists(atPath: directory.appendingPathComponent("cyberdata.db").path)
-            let effect = exists
-                ? "CyberData will reuse the existing index, update its schema if necessary and resume configured work."
-                : "CyberData will create an empty index. You choose which folders to add."
-            alert.messageText = "Start the local service?"
-            alert.informativeText = """
-            \(effect)
-
-            Index folder: \(directory.path)
-            Dashboard: http://\(dashboard.address)
-
-            Uses the bundled service with default settings and no YAML file. The dashboard opens when ready. Quitting the menu bar stops this service.
-            """
-        }
-        alert.addButton(withTitle: stopping ? "Stop Service" : "Start & Open Dashboard")
-        alert.addButton(withTitle: "Cancel")
-        NSApp.activate(ignoringOtherApps: true)
-        guard alert.runModal() == .alertFirstButtonReturn, stopping == local.owned else { return }
-        polling?.cancel()
-        polling = nil
-        if stopping {
+            alert.addButton(withTitle: "Stop Service")
+            alert.addButton(withTitle: "Cancel")
+            NSApp.activate(ignoringOtherApps: true)
+            guard alert.runModal() == .alertFirstButtonReturn, local.owned else { return }
+            polling?.cancel()
+            polling = nil
+            userStopped = true
+            shouldAutoStart = false
             local.stop()
             status = nil
             starting = false
             render()
-        } else if offline {
-            do {
-                try local.start(dashboard)
-                starting = true
-                offline = false
-                render()
-                refreshStatus()
-            } catch {
-                showError(error)
-            }
+            return
+        }
+        guard offline else { return }
+        polling?.cancel()
+        polling = nil
+        do {
+            userStopped = false
+            shouldAutoStart = false
+            openDashboardOnReady = true
+            try local.start(dashboard)
+            starting = true
+            offline = false
+            render()
+            refreshStatus()
+        } catch {
+            openDashboardOnReady = false
+            showError(error)
         }
     }
 
@@ -251,10 +292,11 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         polling?.cancel()
         polling = nil
         starting = false
+        openDashboardOnReady = false
+        shouldAutoStart = false
         status = nil
         offline = true
         render()
-        refreshStatus()
         if !requested {
             let alert = NSAlert()
             alert.messageText = "The local service exited"
@@ -324,6 +366,7 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.polling?.cancel()
             self.polling = nil
             self.dashboard = target
+            self.shouldAutoStart = false
             UserDefaults.standard.set(target.port, forKey: "DashboardPort")
             self.status = snapshot
             self.offline = snapshot == nil
@@ -338,14 +381,44 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         panel.present()
     }
 
+    private var canAutoRegisterLogin: Bool {
+        let path = Bundle.main.bundleURL.standardizedFileURL.path
+        return !path.hasPrefix("/Volumes/") &&
+            !path.hasPrefix("/private/var/folders/") &&
+            !path.hasPrefix("/tmp/") &&
+            !path.hasPrefix("/private/tmp/")
+    }
+
+    private func enableLoginByDefaultIfNeeded() {
+        let defaults = UserDefaults.standard
+        guard !defaults.bool(forKey: "LaunchAtLoginConfigured"), canAutoRegisterLogin else { return }
+        let service = SMAppService.mainApp
+        switch service.status {
+        case .notRegistered:
+            do {
+                try service.register()
+                defaults.set(true, forKey: "LaunchAtLoginConfigured")
+            } catch {
+                // Skip silent failures on unsigned or relocated dev builds.
+            }
+        case .enabled, .requiresApproval:
+            defaults.set(true, forKey: "LaunchAtLoginConfigured")
+        case .notFound:
+            break
+        @unknown default:
+            break
+        }
+    }
+
     private func updateLogin() {
         let state = SMAppService.mainApp.status
-        login.title = state == .requiresApproval ? "Approve in Login Items…" : "Open Menu Bar at Login"
+        login.title = state == .requiresApproval ? "Approve Login Item in Settings…" : "Start CyberData at Login"
         login.state = state == .enabled ? .on : .off
     }
 
     @objc private func toggleLogin() {
         let service = SMAppService.mainApp
+        UserDefaults.standard.set(true, forKey: "LaunchAtLoginConfigured")
         if service.status == .requiresApproval {
             SMAppService.openSystemSettingsLoginItems()
             return
@@ -362,6 +435,166 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 } else {
                     try service.register()
                 }
+            } catch {
+                showError(error)
+            }
+        }
+    }
+
+    private func checkOfflineFolderAccess(_ snapshot: IndexStatus) {
+        let roots = snapshot.roots ?? []
+        for root in roots where !root.isOffline {
+            if let id = root.rootId { promptedRoots.remove(id) }
+        }
+        guard !recoveringAccess, settings == nil, !local.stopping, !quitting else { return }
+        let actionable = roots.filter { root in
+            guard let id = root.rootId, !promptedRoots.contains(id) else { return false }
+            return root.needsPermission || root.needsReconnect
+        }
+        guard !actionable.isEmpty else { return }
+        for root in actionable {
+            if let id = root.rootId { promptedRoots.insert(id) }
+        }
+        Task { await recoverFolderAccess(actionable, interactive: false) }
+    }
+
+    @objc private func restoreFolderAccess() {
+        let targets = status?.roots?.filter(\.isOffline) ?? []
+        guard !targets.isEmpty, !recoveringAccess else { return }
+        Task { await recoverFolderAccess(targets, interactive: true) }
+    }
+
+    nonisolated private static func probeDirectoryRead(_ path: String) async -> Bool {
+        await Task.detached {
+            (try? FileManager.default.contentsOfDirectory(atPath: path)) != nil
+        }.value
+    }
+
+    private func recoverFolderAccess(_ roots: [IndexStatus.Root], interactive: Bool) async {
+        guard !recoveringAccess, !roots.isEmpty else { return }
+        recoveringAccess = true
+        render()
+        defer {
+            recoveringAccess = false
+            render()
+            refreshStatus()
+        }
+
+        // First probe permission-blocked folders from CyberData.app itself so macOS
+        // can present its native "Allow access" prompt when TCC is undetermined.
+        var stillNeedsPermission: [IndexStatus.Root] = []
+        var needsReconnect: [IndexStatus.Root] = []
+        var otherOffline: [IndexStatus.Root] = []
+        for root in roots {
+            if root.needsPermission {
+                if let path = root.absolutePath, await Self.probeDirectoryRead(path) {
+                    if let id = root.rootId { try? await dashboard.perform(.reconnect(id)) }
+                } else {
+                    stillNeedsPermission.append(root)
+                }
+            } else if root.needsReconnect {
+                needsReconnect.append(root)
+            } else if interactive {
+                otherOffline.append(root)
+            }
+        }
+
+        if !stillNeedsPermission.isEmpty {
+            await presentPermissionRecovery(stillNeedsPermission)
+        }
+        if !needsReconnect.isEmpty {
+            await presentMountReconnect(needsReconnect)
+        }
+        if !otherOffline.isEmpty {
+            var failed: [String] = []
+            for root in otherOffline {
+                guard let id = root.rootId else { continue }
+                do {
+                    try await dashboard.perform(.reconnect(id))
+                } catch {
+                    failed.append(root.label ?? root.absolutePath ?? id)
+                }
+            }
+            if !failed.isEmpty {
+                let alert = NSAlert()
+                alert.alertStyle = .warning
+                alert.messageText = failed.count == 1 ? "Couldn’t reach “\(failed[0])”" : "Some folders are still unavailable"
+                alert.informativeText = "Make sure the drive or cloud folder is mounted and accessible, then try again in Folders. You don’t need to remove or re-add it."
+                alert.addButton(withTitle: "Open Folders")
+                alert.addButton(withTitle: "OK")
+                NSApp.activate(ignoringOtherApps: true)
+                if alert.runModal() == .alertFirstButtonReturn { openView("folders") }
+            }
+        }
+    }
+
+    private func presentPermissionRecovery(_ roots: [IndexStatus.Root]) async {
+        let names = roots.map { $0.label ?? ($0.absolutePath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "Folder") }
+        let paths = roots.compactMap(\.absolutePath)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = names.count == 1
+            ? "CyberData needs access to “\(names[0])”"
+            : "CyberData needs access to \(names.count) folders"
+        let list = paths.isEmpty ? names.joined(separator: "\n") : paths.joined(separator: "\n")
+        alert.informativeText = """
+        macOS blocked access to:
+        \(list)
+
+        This commonly happens after a macOS or app update. You do not need to remove or re-add your folders — allow CyberData in Privacy & Security → Files and Folders (or choose the folder below) to resume indexing and keep your existing index.
+        """
+        alert.addButton(withTitle: "Open Privacy Settings")
+        alert.addButton(withTitle: "Choose Folder to Allow…")
+        alert.addButton(withTitle: "Later")
+        NSApp.activate(ignoringOtherApps: true)
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders") {
+                NSWorkspace.shared.open(url)
+            }
+        case .alertSecondButtonReturn:
+            let panel = NSOpenPanel()
+            panel.canChooseDirectories = true
+            panel.canChooseFiles = false
+            panel.allowsMultipleSelection = false
+            panel.prompt = "Allow Access"
+            panel.message = "Confirm the folder to restore CyberData’s read access."
+            if let first = paths.first {
+                panel.directoryURL = URL(fileURLWithPath: first)
+            }
+            NSApp.activate(ignoringOtherApps: true)
+            guard panel.runModal() == .OK else { return }
+            for root in roots {
+                guard let id = root.rootId else { continue }
+                if let path = root.absolutePath, await Self.probeDirectoryRead(path) {
+                    try? await dashboard.perform(.reconnect(id))
+                }
+            }
+        default:
+            break
+        }
+    }
+
+    private func presentMountReconnect(_ roots: [IndexStatus.Root]) async {
+        let names = roots.map { $0.label ?? "Folder" }
+        let paths = roots.compactMap(\.absolutePath)
+        let alert = NSAlert()
+        alert.messageText = names.count == 1 ? "Reconnect “\(names[0])”?" : "Reconnect \(names.count) folders?"
+        let list = paths.isEmpty ? names.joined(separator: "\n") : paths.joined(separator: "\n")
+        alert.informativeText = """
+        The drive or cloud storage mount changed for:
+        \(list)
+
+        This commonly happens after a macOS update, reboot or cloud drive restart. Reconnecting resumes indexing while keeping your existing search index, summaries and settings.
+        """
+        alert.addButton(withTitle: "Reconnect & Scan")
+        alert.addButton(withTitle: "Later")
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        for root in roots {
+            guard let id = root.rootId else { continue }
+            do {
+                try await dashboard.perform(.reconnect(id))
             } catch {
                 showError(error)
             }

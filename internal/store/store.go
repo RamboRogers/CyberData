@@ -892,6 +892,28 @@ func (s *Store) UpdateRootHealth(ctx context.Context, rootID, health string, las
 	return err
 }
 
+// ReconnectRoot refreshes a root's observed volume identity and returns its
+// health to unknown so the next scan can resume indexing without discarding
+// existing files, vectors, summaries, exclusions or model grants.
+func (s *Store) ReconnectRoot(ctx context.Context, rootID, mountID, actor string) error {
+	_, err := s.UpdateSettings(ctx, 0, actor, "reconnect_root", rootID, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `
+			UPDATE roots
+			SET mount_identity = COALESCE(NULLIF(?, ''), mount_identity),
+			    health = 'unknown'
+			WHERE root_id = ? AND enabled = 1 AND removal_pending = 0
+		`, mountID, rootID)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
+	return err
+}
+
 // MarkRootForRemoval atomically disables the root and marks removal_pending=1 so it vanishes immediately from search/inspect/read.
 func (s *Store) MarkRootForRemoval(ctx context.Context, rootID, actor string) error {
 	_, err := s.UpdateSettings(ctx, 0, actor, "remove_root", rootID, func(tx *sql.Tx) error {
@@ -2641,6 +2663,7 @@ type RootStats struct {
 	Label              string         `json:"label"`
 	AbsolutePath       string         `json:"absolute_path"`
 	Health             string         `json:"health"`
+	OfflineReason      string         `json:"offline_reason,omitempty"`
 	Enabled            bool           `json:"enabled"`
 	RemovalPending     bool           `json:"removal_pending"`
 	TotalFiles         int            `json:"total_files"`
@@ -2715,6 +2738,16 @@ func (s *Store) GetRootStats(ctx context.Context, allowedRoots []string, serving
 			ExclusionCount:     len(exs),
 			PendingCleanups:    pendingCleanups,
 			LastCompleteScanAt: r.LastCompleteScanAt,
+		}
+		if r.Health == "offline" || r.Health == "degraded" {
+			var code sql.NullString
+			if err := s.db.QueryRowContext(ctx, `
+				SELECT error_code FROM scan_runs
+				WHERE root_id = ? AND status IN ('failed', 'partial') AND error_code IS NOT NULL AND error_code <> ''
+				ORDER BY scan_id DESC LIMIT 1
+			`, r.RootID).Scan(&code); err == nil {
+				st.OfflineReason = code.String
+			}
 		}
 		for _, schedule := range schedules {
 			if schedule.RootID != "" && schedule.RootID != r.RootID {

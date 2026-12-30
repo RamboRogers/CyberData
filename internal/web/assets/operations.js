@@ -52,6 +52,8 @@ const reasonTitles = {
   model_unavailable: 'No available model',
   file_changed: 'File changed',
   open_failed: 'File unavailable',
+  root_permission_denied: 'Folder permission required',
+  mount_changed: 'Drive or mount changed',
   root_unreadable: 'Folder unavailable',
 };
 export const issueTitle = (code) => reasonTitles[code] || code.replaceAll('_', ' ');
@@ -82,8 +84,9 @@ const reasons = {
   model_truncated: 'Increase the output tokens for this task under Limits, then retry.',
   model_policy: 'PDF page analysis needs a vision model on the local computer or a private network.',
   model_unavailable: 'Test the primary and fallbacks in Models & System. Check folder access for each destination.',
+  root_permission_denied: 'System privacy permissions blocked access to this folder. Allow CyberData in Privacy & Security → Files and Folders, then click Retry access in Folders.',
   root_unreadable: 'Folder unavailable. Check access or reconnect the drive.',
-  mount_changed: 'Drive changed. Reconnect the original drive.',
+  mount_changed: 'Drive or cloud storage mount changed. Choose Reconnect folder in Folders to resume without rebuilding your index.',
   file_changed: 'File changed during indexing. Scan the folder again.',
   open_failed: 'Cannot open the file. Check access before retrying.',
   daemon_restarted: 'Service restarted during this scan.',

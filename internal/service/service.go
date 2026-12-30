@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -742,6 +744,50 @@ func (s *Service) RevealInFinder(ctx context.Context, fileID string) error {
 	return exec.CommandContext(ctx, "open", "-R", f.AbsolutePath).Run()
 }
 
+// OpenPrivacySettings opens macOS Privacy & Security -> Files and Folders on the local host.
+func (s *Service) OpenPrivacySettings(ctx context.Context) error {
+	if runtime.GOOS != "darwin" {
+		return errors.New("privacy settings shortcut is supported on macOS only")
+	}
+	return exec.CommandContext(ctx, "open", "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders").Run()
+}
+
+// ReconnectFolder verifies read access to an existing watched folder, refreshes
+// its volume identity if a mount changed, and starts a scan without discarding
+// indexed files, embeddings, summaries, exclusions or model permissions.
+func (s *Service) ReconnectFolder(ctx context.Context, rootID, actor string) error {
+	root, err := s.Store.GetRoot(ctx, rootID)
+	if err != nil {
+		return err
+	}
+	if !root.Enabled || root.RemovalPending {
+		return store.ErrNotFound
+	}
+	info, err := policy.StatRoot(root.AbsolutePath)
+	if err != nil {
+		return err
+	}
+	f, err := os.Open(root.AbsolutePath)
+	if err != nil {
+		return err
+	}
+	_, readErr := f.Readdirnames(1)
+	_ = f.Close()
+	if readErr != nil && !errors.Is(readErr, io.EOF) {
+		return readErr
+	}
+	mountID, err := policy.MountIdentity(root.AbsolutePath, info)
+	if err != nil {
+		return err
+	}
+	if err := s.Store.ReconnectRoot(ctx, rootID, mountID, actor); err != nil {
+		return err
+	}
+	s.Engine.TriggerScan(rootID)
+	s.Engine.ReloadWatches()
+	return nil
+}
+
 func (s *Service) authorizeFileAccess(ctx context.Context, f *store.FileRecord, allowedRoots []string) error {
 	if !s.Store.FileVisible(ctx, f, allowedRoots) {
 		return store.ErrNotFound
@@ -850,7 +896,14 @@ func (s *Service) GetIndexStatus(ctx context.Context, allowedRoots []string) (*I
 		case "unknown":
 			degraded = append(degraded, fmt.Sprintf("Waiting for access to %q — check folder permissions", r.Label))
 		case "offline":
-			degraded = append(degraded, fmt.Sprintf("Folder %q is unavailable — check access and rescan", r.Label))
+			switch r.OfflineReason {
+			case "root_permission_denied":
+				degraded = append(degraded, fmt.Sprintf("Permission needed for %q — allow folder access and reconnect", r.Label))
+			case "mount_changed":
+				degraded = append(degraded, fmt.Sprintf("Drive or mount changed for %q — reconnect the folder to resume indexing", r.Label))
+			default:
+				degraded = append(degraded, fmt.Sprintf("Folder %q is unavailable — check access and rescan", r.Label))
+			}
 		case "degraded":
 			degraded = append(degraded, fmt.Sprintf("Incomplete scan of %q — existing files retained", r.Label))
 		}
@@ -1095,21 +1148,24 @@ type BrowseEntry struct {
 	Name        string `json:"name"`
 	Path        string `json:"path"`
 	IsDir       bool   `json:"is_dir"`
+	IsLink      bool   `json:"is_link,omitempty"`
+	Target      string `json:"target,omitempty"`
 	AlreadyRoot bool   `json:"already_root"`
 }
 
 type BrowseResponse struct {
-	Hostname string        `json:"hostname"`
-	Path     string        `json:"path"`
-	Parent   string        `json:"parent,omitempty"`
-	Entries  []BrowseEntry `json:"entries"`
+	Hostname  string        `json:"hostname"`
+	Path      string        `json:"path"`
+	Parent    string        `json:"parent,omitempty"`
+	Entries   []BrowseEntry `json:"entries"`
+	Shortcuts []BrowseEntry `json:"shortcuts,omitempty"`
 }
 
 func (s *Service) BrowseDirectory(ctx context.Context, dirPath string) (*BrowseResponse, error) {
 	host, _ := os.Hostname()
+	home, homeErr := os.UserHomeDir()
 	if strings.TrimSpace(dirPath) == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
+		if homeErr != nil {
 			dirPath = "/"
 		} else {
 			dirPath = home
@@ -1122,6 +1178,16 @@ func (s *Service) BrowseDirectory(ctx context.Context, dirPath string) (*BrowseR
 	abs, err := filepath.Abs(dirPath)
 	if err != nil {
 		return nil, err
+	}
+	// Resolve symlinked folders on Unix so cloud storage links (such as
+	// OneDrive or Google Drive) open at the canonical directory that
+	// CyberData will watch, without looping on circular links.
+	if runtime.GOOS != "windows" {
+		if linfo, lerr := os.Lstat(abs); lerr == nil && linfo.Mode()&os.ModeSymlink != 0 {
+			if resolved, rerr := filepath.EvalSymlinks(abs); rerr == nil {
+				abs = resolved
+			}
+		}
 	}
 	info, err := os.Stat(abs)
 	if err != nil {
@@ -1136,44 +1202,136 @@ func (s *Service) BrowseDirectory(ctx context.Context, dirPath string) (*BrowseR
 	}
 
 	roots, _ := s.Store.ListRoots(ctx, true)
+	isWatched := func(paths ...string) bool {
+		for _, r := range roots {
+			for _, candidate := range paths {
+				if candidate != "" && policy.PathsOverlap(r.AbsolutePath, candidate) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
 	var entries []BrowseEntry
 	for _, de := range des {
 		name := de.Name()
 		if strings.HasPrefix(name, ".") {
 			continue
 		}
+		child := filepath.Join(abs, name)
+		isLink := runtime.GOOS != "windows" && de.Type()&os.ModeSymlink != 0
+		if isLink {
+			targetInfo, statErr := os.Stat(child)
+			if statErr != nil {
+				if !errors.Is(statErr, fs.ErrPermission) {
+					continue
+				}
+				entries = append(entries, BrowseEntry{
+					Name:        name,
+					Path:        child,
+					IsDir:       true,
+					IsLink:      true,
+					AlreadyRoot: isWatched(child),
+				})
+				continue
+			}
+			if !targetInfo.IsDir() {
+				continue
+			}
+			target := child
+			if resolved, rerr := filepath.EvalSymlinks(child); rerr == nil {
+				target = resolved
+			}
+			entries = append(entries, BrowseEntry{
+				Name:        name,
+				Path:        target,
+				IsDir:       true,
+				IsLink:      true,
+				Target:      target,
+				AlreadyRoot: isWatched(child, target),
+			})
+			continue
+		}
 		if !de.IsDir() || policy.SkipDirectory(de) {
 			continue
 		}
-		child := filepath.Join(abs, name)
-		already := false
-		for _, r := range roots {
-			if policy.PathsOverlap(r.AbsolutePath, child) {
-				already = true
-				break
-			}
-		}
+		resolved, _ := filepath.EvalSymlinks(child)
 		entries = append(entries, BrowseEntry{
 			Name:        name,
 			Path:        child,
 			IsDir:       true,
-			AlreadyRoot: already,
+			AlreadyRoot: isWatched(child, resolved),
 		})
 	}
 	sort.Slice(entries, func(i, j int) bool {
 		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
 	})
 
+	var shortcuts []BrowseEntry
+	if runtime.GOOS == "darwin" && homeErr == nil && home != "" {
+		shortcuts = cloudStorageShortcuts(home, isWatched)
+	}
+
 	parent := filepath.Dir(abs)
 	if parent == abs {
 		parent = ""
 	}
 	return &BrowseResponse{
-		Hostname: host,
-		Path:     abs,
-		Parent:   parent,
-		Entries:  entries,
+		Hostname:  host,
+		Path:      abs,
+		Parent:    parent,
+		Entries:   entries,
+		Shortcuts: shortcuts,
 	}, nil
+}
+
+// cloudStorageShortcuts surfaces Home and macOS File Provider cloud drives
+// (such as OneDrive and Google Drive under ~/Library/CloudStorage) so users
+// can select them directly without digging into the hidden Library folder.
+func cloudStorageShortcuts(home string, isWatched func(...string) bool) []BrowseEntry {
+	cloudDir := filepath.Join(home, "Library", "CloudStorage")
+	des, err := os.ReadDir(cloudDir)
+	if err != nil {
+		return nil
+	}
+	var drives []BrowseEntry
+	for _, de := range des {
+		name := de.Name()
+		if strings.HasPrefix(name, ".") {
+			continue
+		}
+		child := filepath.Join(cloudDir, name)
+		info, statErr := os.Stat(child)
+		if statErr != nil && !errors.Is(statErr, fs.ErrPermission) {
+			continue
+		}
+		if statErr == nil && !info.IsDir() {
+			continue
+		}
+		target := child
+		if resolved, rerr := filepath.EvalSymlinks(child); rerr == nil {
+			target = resolved
+		}
+		drives = append(drives, BrowseEntry{
+			Name:        name,
+			Path:        target,
+			IsDir:       true,
+			IsLink:      de.Type()&os.ModeSymlink != 0,
+			Target:      target,
+			AlreadyRoot: isWatched(child, target),
+		})
+	}
+	if len(drives) == 0 {
+		return nil
+	}
+	sort.Slice(drives, func(i, j int) bool {
+		return strings.ToLower(drives[i].Name) < strings.ToLower(drives[j].Name)
+	})
+	out := make([]BrowseEntry, 0, len(drives)+1)
+	out = append(out, BrowseEntry{Name: "Home", Path: home, IsDir: true})
+	out = append(out, drives...)
+	return out
 }
 
 // --- Operator Model Config ---

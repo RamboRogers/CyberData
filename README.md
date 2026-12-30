@@ -8,11 +8,13 @@ In the roof warranty demo, CyberData indexes the first three pages. **The phone 
 
 Give Hermes Agent, Codex, Claude Code or Claude Desktop read-only search over the private files you choose. CyberData builds one local index on macOS, Linux or Windows. You can run search, embeddings and summaries on your own machine.
 
-**[Download CyberData 2.2.5 for Mac](https://github.com/RamboRogers/CyberData/releases/download/v2.2.5/CyberData-2.2.5-macOS-arm64.dmg)** · Signed and notarized · Apple silicon · macOS 13 or later · [DMG checksum](https://github.com/RamboRogers/CyberData/releases/download/v2.2.5/CyberData-2.2.5-macOS-arm64.dmg.sha256)
+**[Download CyberData 2.2.6 for Mac](https://github.com/RamboRogers/CyberData/releases/download/v2.2.6/CyberData-2.2.6-macOS-arm64.dmg)** · Signed and notarized · Apple silicon · macOS 13 or later · [DMG checksum](https://github.com/RamboRogers/CyberData/releases/download/v2.2.6/CyberData-2.2.6-macOS-arm64.dmg.sha256)
+
+**New in 2.2.6:** OneDrive, Google Drive and symlinked folders now list and resolve cleanly in **Add folder** (with macOS `CloudStorage` quick shortcuts); macOS folder permission loss and remounted drives now prompt to restore access or reconnect in place without re-adding folders; and the macOS app now autostarts its local service with **Start CyberData at Login** enabled by default.
 
 **CyberData 2.2.4 for Linux and Windows** · [Linux x64](https://github.com/RamboRogers/CyberData/releases/download/v2.2.4/CyberData-linux-amd64.tar.gz) · [Linux ARM64](https://github.com/RamboRogers/CyberData/releases/download/v2.2.4/CyberData-linux-arm64.tar.gz) · [Windows x64](https://github.com/RamboRogers/CyberData/releases/download/v2.2.4/CyberData-windows-amd64.zip) · [Windows ARM64](https://github.com/RamboRogers/CyberData/releases/download/v2.2.4/CyberData-windows-arm64.zip) · [Archive checksums](https://github.com/RamboRogers/CyberData/releases/download/v2.2.4/SHA256SUMS)
 
-[Omarchy one-liner](#omarchy) · [Linux](#linux) · [Remote MCP on a NAS](#remote-mcp-on-a-nas) · [Windows](#windows) · [macOS](#macos) · [Build from source](#install) · [Release notes](https://github.com/RamboRogers/CyberData/releases/tag/v2.2.5) · [Source archive](https://github.com/RamboRogers/CyberData/releases/download/v2.2.5/CyberData-2.2.5-source.tar.gz)
+[Omarchy one-liner](#omarchy) · [Linux](#linux) · [Remote MCP on a NAS](#remote-mcp-on-a-nas) · [Windows](#windows) · [macOS](#macos) · [Build from source](#install) · [Release notes](https://github.com/RamboRogers/CyberData/releases/tag/v2.2.6) · [Source archive](https://github.com/RamboRogers/CyberData/releases/download/v2.2.6/CyberData-2.2.6-source.tar.gz)
 
 Built by **Matthew Rogers** · [@matthewrogers on X](https://x.com/matthewrogers) · [RamboRogers on GitHub](https://github.com/RamboRogers)
 
@@ -103,7 +105,10 @@ To restart the source build, run `& "$env:LOCALAPPDATA\Programs\CyberData\cyberd
 
 ### macOS
 
-On an Apple silicon Mac running macOS 13 or later, download the [signed and notarized DMG](https://github.com/RamboRogers/CyberData/releases/download/v2.2.5/CyberData-2.2.5-macOS-arm64.dmg) and [verify its separate checksum](docs/RELEASE.md#install-from-a-release). Open the DMG, drag CyberData into Applications and launch it. Choose **Start Local Service** from the menu bar if needed.
+On an Apple silicon Mac running macOS 13 or later, download the [signed and notarized DMG](https://github.com/RamboRogers/CyberData/releases/download/v2.2.6/CyberData-2.2.6-macOS-arm64.dmg) and [verify its separate checksum](docs/RELEASE.md#install-from-a-release). Open the DMG, drag CyberData into Applications and launch it. CyberData automatically starts its local service and enables **Start CyberData at Login** by default.
+
+- **Cloud drives & symlinked folders:** OneDrive, Google Drive and other symlinked folders appear directly in **Add folder**, alongside quick shortcuts to macOS `~/Library/CloudStorage` drives.
+- **No re-adding after macOS updates:** If a system update revokes folder permission or changes a cloud drive mount, CyberData prompts to grant access or reconnect in place while keeping your existing index.
 
 To run the standalone service from source, use [Go 1.27.5 or newer](go.mod) from the repository root.
 

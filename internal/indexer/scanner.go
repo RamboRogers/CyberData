@@ -296,8 +296,10 @@ func (e *Engine) scanRoot(owner context.Context, rootID, trigger string, async b
 		}
 	}()
 	if statErr != nil || (root.MountIdentity != "" && root.MountIdentity != mountID) {
-		status, errCode = "failed", "root_unreadable"
-		if statErr == nil {
+		status = "failed"
+		if statErr != nil {
+			errCode = classifyRootError(statErr)
+		} else {
 			errCode = "mount_changed"
 		}
 		_ = e.Store.UpdateRootHealth(ctx, rootID, "offline", nil, nil)
@@ -329,6 +331,7 @@ func (e *Engine) scanRoot(owner context.Context, rootID, trigger string, async b
 	lastProgress := time.Now()
 	walkErrors := 0
 	rootUnreadable := false
+	var rootErr error
 	checkingAccess := root.Health == "unknown" || root.Health == "offline"
 
 	// The watcher replaces this map atomically and never mutates a published snapshot.
@@ -346,6 +349,7 @@ func (e *Engine) scanRoot(owner context.Context, rootID, trigger string, async b
 		if werr != nil {
 			if p == root.AbsolutePath {
 				rootUnreadable = true
+				rootErr = werr
 			}
 			walkErrors++
 			return nil
@@ -506,10 +510,18 @@ func (e *Engine) scanRoot(owner context.Context, rootID, trigger string, async b
 	}
 	final, finalErr := policy.StatRoot(root.AbsolutePath)
 	if rootUnreadable || finalErr != nil || !os.SameFile(rootStat, final) {
-		status, errCode = "failed", "root_unreadable"
+		status = "failed"
+		switch {
+		case rootErr != nil:
+			errCode = classifyRootError(rootErr)
+		case finalErr != nil:
+			errCode = classifyRootError(finalErr)
+		default:
+			errCode = "root_unreadable"
+		}
 		_ = e.Store.UpdateRootHealth(ctx, rootID, "offline", nil, nil)
 		e.ReloadWatches()
-		return errors.New("root unreadable")
+		return errors.New(errCode)
 	}
 	if walkErrors > 0 {
 		status, errCode = "partial", fmt.Sprintf("walk_errors:%d", walkErrors)
@@ -551,6 +563,13 @@ func (e *Engine) scanRoot(owner context.Context, rootID, trigger string, async b
 		e.curate(ctx, rootID, changedRows)
 	}
 	return ctx.Err()
+}
+
+func classifyRootError(err error) string {
+	if errors.Is(err, fs.ErrPermission) {
+		return "root_permission_denied"
+	}
+	return "root_unreadable"
 }
 
 func fileSignature(identity string, info os.FileInfo) string {
